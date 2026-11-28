@@ -23,8 +23,11 @@ clientAuthRouter.post('/appointments', async (req, res) => {
       a.services->0->>'emoji'          AS service_emoji,
       a.services AS all_services,
       a.total_price, a.total_duration,
-      t.id AS studio_id, t.name AS studio_name, t.slug AS studio_slug
+      t.id AS studio_id, t.name AS studio_name, t.slug AS studio_slug,
+      t.allow_reschedule, a.deposit_amount,
+      p.status AS payment_status, p.pix_qr_code
     FROM appointments a
+    LEFT JOIN payments p ON p.appointment_id = a.id
     JOIN customers c ON c.id = a.customer_id
     JOIN tenants   t ON t.id = a.tenant_id
     WHERE c.phone = $1
@@ -56,6 +59,11 @@ clientAuthRouter.post('/appointments', async (req, res) => {
       studio_id:        r.studio_id,
       studio_name:      r.studio_name,
       studio_slug:      r.studio_slug,
+      allow_reschedule: r.allow_reschedule,
+      deposit_amount:   Number(r.deposit_amount),
+      payment_status:   r.payment_status ?? null,
+      // PIX só enquanto ainda dá pra pagar
+      pix_code:         r.status === 'pending' && r.payment_status === 'pending' ? r.pix_qr_code : null,
     })),
   })
 })

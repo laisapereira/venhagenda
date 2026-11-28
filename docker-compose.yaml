@@ -46,6 +46,11 @@ services:
       - N8N_BASIC_AUTH_USER=${N8N_BASIC_AUTH_USER}
       - N8N_BASIC_AUTH_PASSWORD=${N8N_BASIC_AUTH_PASSWORD}
       - GENERIC_TIMEZONE=${TIMEZONE}
+      # Fluxos em n8n/*.json leem estas variáveis com $env (canal + IA → API)
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - VENHAGENDA_API_URL=http://studio_api:${API_PORT}
+      - BOT_API_KEY=${BOT_API_KEY}
+      - UAZAPI_URL=${UAZAPI_URL}
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,6 +72,15 @@ services:
       - JWT_SECRET=${JWT_SECRET}
       - BOT_API_KEY=${BOT_API_KEY}
       - API_PORT=${API_PORT}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS}
+      - SITE_BASE_URL=${SITE_BASE_URL}
+      - UAZAPI_URL=${UAZAPI_URL}
+      - UAZAPI_TOKEN=${UAZAPI_TOKEN}
+      - UAZAPI_INSTANCE=${UAZAPI_INSTANCE}
+      # Sinal via PIX: credenciais do Mercado Pago de cada estúdio são cifradas com SECRETS_KEY
+      - SECRETS_KEY=${SECRETS_KEY}
+      # URL pública da API (o Mercado Pago chama o webhook de pagamento aqui)
+      - API_PUBLIC_URL=${API_PUBLIC_URL}
     depends_on:
       postgres:
         condition: service_healthy

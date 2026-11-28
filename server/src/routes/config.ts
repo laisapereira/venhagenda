@@ -1,66 +1,137 @@
 import { Router } from 'express'
 import { pool } from '../db.js'
 import { requireAuth } from '../middleware/auth.js'
+import { decryptSecret, encryptSecret, maskSecret, secretsEnabled } from '../lib/secrets.js'
 
 export const configRouter = Router()
 
-// GET /api/config?studio=SLUG — público
+const t5 = (t: string | null | undefined) => (t ? t.slice(0, 5) : null)
+
+// GET /api/config?studio=SLUG — público (página de agendamento)
 configRouter.get('/', async (req, res) => {
   const { studio } = req.query as Record<string, string>
   if (!studio) { res.status(400).json({ error: 'Parâmetro studio é obrigatório.' }); return }
 
   const { rows } = await pool.query(
-    'SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT FROM tenants WHERE slug = $1',
+    `SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT, lunch_start::TEXT, lunch_end::TEXT,
+            allow_reschedule, deposit_percent, payment_timeout_min, mp_access_token_enc IS NOT NULL AS mp_connected
+     FROM tenants WHERE slug = $1`,
     [studio]
   )
-  if (!rows[0]) { res.status(404).json({ error: 'Estúdio não encontrado.' }); return }
+  const t = rows[0]
+  if (!t) { res.status(404).json({ error: 'Estúdio não encontrado.' }); return }
 
   res.json({
-    studio_name: rows[0].name,
-    studio_slug: rows[0].slug,
-    work_days:   rows[0].work_days.split(',').map(Number),
-    work_start:  rows[0].work_start.slice(0, 5),
-    work_end:    rows[0].work_end.slice(0, 5),
+    studio_name:      t.name,
+    studio_slug:      t.slug,
+    work_days:        t.work_days.split(',').map(Number),
+    work_start:       t5(t.work_start),
+    work_end:         t5(t.work_end),
+    lunch_start:      t5(t.lunch_start),
+    lunch_end:        t5(t.lunch_end),
+    allow_reschedule: t.allow_reschedule,
+    // Sinal só é cobrado quando o Mercado Pago está conectado
+    deposit_percent:  t.mp_connected ? t.deposit_percent : 0,
+    payment_timeout_min: t.payment_timeout_min,
   })
 })
 
 // GET /api/config/me — admin (usa JWT)
 configRouter.get('/me', requireAuth, async (req, res) => {
   const { rows } = await pool.query(
-    'SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT, notification_phone FROM tenants WHERE id = $1',
+    `SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT, notification_phone,
+            lunch_start::TEXT, lunch_end::TEXT, allow_reschedule, deposit_percent, payment_timeout_min,
+            mp_access_token_enc, mp_webhook_secret_enc, broadcast_enabled, broadcast_note
+     FROM tenants WHERE id = $1`,
     [req.admin!.tenant_id]
   )
   const t = rows[0]
+  const apiBase = process.env.API_PUBLIC_URL
   res.json({
-    studio_name:        t?.name ?? '',
-    studio_slug:        t?.slug ?? '',
-    work_days:          (t?.work_days ?? '1,2,3,4,5').split(',').map(Number),
-    work_start:         (t?.work_start ?? '09:00').slice(0, 5),
-    work_end:           (t?.work_end   ?? '18:00').slice(0, 5),
-    notification_phone: t?.notification_phone ?? '',
+    studio_name:         t?.name ?? '',
+    studio_slug:         t?.slug ?? '',
+    work_days:           (t?.work_days ?? '1,2,3,4,5').split(',').map(Number),
+    work_start:          t5(t?.work_start) ?? '09:00',
+    work_end:            t5(t?.work_end) ?? '18:00',
+    notification_phone:  t?.notification_phone ?? '',
+    lunch_start:         t5(t?.lunch_start),
+    lunch_end:           t5(t?.lunch_end),
+    allow_reschedule:    !!t?.allow_reschedule,
+    deposit_percent:     t?.deposit_percent ?? 0,
+    payment_timeout_min: t?.payment_timeout_min ?? 30,
+    // Credenciais nunca voltam inteiras pro navegador
+    mp_access_token:     maskSecret(decryptSecret(t?.mp_access_token_enc)),
+    mp_webhook_secret:   maskSecret(decryptSecret(t?.mp_webhook_secret_enc)),
+    mp_webhook_url:      apiBase && t ? `${apiBase}/api/payments/mercadopago/webhook?tenant=${t.slug}` : null,
+    secrets_enabled:     secretsEnabled(),
+    broadcast_enabled:   !!t?.broadcast_enabled,
+    broadcast_note:      t?.broadcast_note ?? '',
   })
 })
 
-// PATCH /api/config — admin
-configRouter.patch('/', requireAuth, async (req, res) => {
-  const { work_days, work_start, work_end, notification_phone } = req.body as {
-    work_days?: number[]; work_start?: string; work_end?: string; notification_phone?: string
-  }
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 
-  await pool.query(
-    `UPDATE tenants SET
-       work_days          = COALESCE($1, work_days),
-       work_start         = COALESCE($2::TIME, work_start),
-       work_end           = COALESCE($3::TIME, work_end),
-       notification_phone = COALESCE($4, notification_phone)
-     WHERE id = $5`,
-    [
-      work_days != null ? work_days.join(',') : null,
-      work_start ?? null,
-      work_end ?? null,
-      notification_phone != null ? notification_phone.replace(/\D/g, '') : null,
-      req.admin!.tenant_id,
-    ]
-  )
-  res.status(204).send()
+// PATCH /api/config — admin. Campos ausentes ficam como estão.
+// lunch_start/lunch_end = null remove o almoço; mp_* = '' desconecta.
+configRouter.patch('/', requireAuth, async (req, res) => {
+  const b = req.body as Record<string, unknown>
+  const sets: string[] = []
+  const params: unknown[] = []
+  const set = (col: string, val: unknown, cast = '') => { params.push(val); sets.push(`${col} = $${params.length}${cast}`) }
+
+  try {
+    if (Array.isArray(b.work_days)) {
+      const days = (b.work_days as unknown[]).map(Number).filter(d => d >= 1 && d <= 7)
+      set('work_days', days.join(','))
+    }
+    for (const col of ['work_start', 'work_end'] as const) {
+      if (b[col] != null) {
+        if (!TIME_RE.test(String(b[col]))) { res.status(400).json({ error: `${col} inválido (HH:MM).` }); return }
+        set(col, b[col], '::TIME')
+      }
+    }
+    if (b.notification_phone != null) set('notification_phone', String(b.notification_phone).replace(/\D/g, ''))
+
+    if ('lunch_start' in b || 'lunch_end' in b) {
+      const ls = b.lunch_start ? String(b.lunch_start) : null
+      const le = b.lunch_end ? String(b.lunch_end) : null
+      if ((ls === null) !== (le === null)) { res.status(400).json({ error: 'Informe início e fim do almoço.' }); return }
+      if (ls && le && (!TIME_RE.test(ls) || !TIME_RE.test(le) || ls >= le)) {
+        res.status(400).json({ error: 'Horário de almoço inválido.' }); return
+      }
+      set('lunch_start', ls, '::TIME'); set('lunch_end', le, '::TIME')
+    }
+
+    if (b.allow_reschedule != null) set('allow_reschedule', !!b.allow_reschedule)
+    if (b.deposit_percent != null) {
+      const pct = Number(b.deposit_percent)
+      if (!Number.isInteger(pct) || pct < 0 || pct > 100) { res.status(400).json({ error: 'Sinal deve ser de 0 a 100%.' }); return }
+      set('deposit_percent', pct)
+    }
+    if (b.payment_timeout_min != null) {
+      const min = Number(b.payment_timeout_min)
+      if (!Number.isInteger(min) || min < 5 || min > 30) { res.status(400).json({ error: 'Prazo do PIX deve ser de 5 a 30 minutos.' }); return }
+      set('payment_timeout_min', min)
+    }
+
+    for (const [field, col] of [['mp_access_token', 'mp_access_token_enc'], ['mp_webhook_secret', 'mp_webhook_secret_enc']] as const) {
+      if (b[field] == null) continue
+      const val = String(b[field]).trim()
+      if (val === '') { set(col, null); continue }
+      if (!secretsEnabled()) { res.status(500).json({ error: 'Servidor sem SECRETS_KEY: não dá pra salvar credenciais com segurança.' }); return }
+      set(col, encryptSecret(val))
+    }
+
+    if (b.broadcast_enabled != null) set('broadcast_enabled', !!b.broadcast_enabled)
+    if (b.broadcast_note != null) set('broadcast_note', String(b.broadcast_note).slice(0, 500) || null)
+
+    if (sets.length) {
+      params.push(req.admin!.tenant_id)
+      await pool.query(`UPDATE tenants SET ${sets.join(', ')} WHERE id = $${params.length}`, params)
+    }
+    res.status(204).send()
+  } catch (err) {
+    console.error('[config/patch]', err)
+    res.status(500).json({ error: 'Erro ao salvar configurações.' })
+  }
 })

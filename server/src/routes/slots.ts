@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { pool } from '../db.js'
 import { resolveTenant } from '../utils.js'
+import { addDays, todayBRT } from '../lib/booking.js'
 export const slotsRouter = Router()
 
 // GET /api/slots/available?date=YYYY-MM-DD&service_id=2&studio=SLUG
@@ -49,18 +50,14 @@ slotsRouter.get('/available', async (req, res) => {
 
     // date=week → retorna os próximos 5 dias úteis a partir de hoje
     if (date === 'week') {
-      // seg=1 … sex=5 (getDay: dom=0, seg=1, …, sex=5, sab=6)
-      const workDays = [1, 2, 3, 4, 5]
-      const startDate = new Date()
+      // available_slots já respeita os dias de trabalho, almoço e horários
+      // passados de cada estúdio — aqui só percorremos os próximos dias (BRT)
+      const today = todayBRT()
       const days: Record<string, { start: string; end: string }[]> = {}
       let found = 0
 
       for (let i = 0; found < 5 && i < 30; i++) {
-        const d = new Date(startDate)
-        d.setDate(startDate.getDate() + i)
-        if (!workDays.includes(d.getDay())) continue
-
-        const dateStr = d.toISOString().slice(0, 10)
+        const dateStr = addDays(today, i)
         const slots = await pool.query(
           'SELECT slot_time::TEXT FROM available_slots($1::DATE, $2::INT, $3::INT, $4::INT) ORDER BY slot_time',
           [dateStr, serviceId, tenantId, duration]

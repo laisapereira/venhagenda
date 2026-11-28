@@ -7,12 +7,16 @@ const SITE_BASE_URL = process.env.SITE_BASE_URL     // ex: https://venhagenda.co
 // Tenants de demonstração (ex: estúdio público do README): nunca enviam WhatsApp de verdade
 const DEMO_TENANT_IDS = new Set((process.env.DEMO_TENANT_IDS ?? '').split(',').map(Number).filter(Boolean))
 
-type ApptEvent   = 'new' | 'reschedule' | 'cancel' | 'client_cancel'
-export type ClientEvent = 'confirmed' | 'rescheduled' | 'reminder' | 'client_cancelled'
+type ApptEvent   = 'new' | 'reschedule' | 'cancel' | 'client_cancel' | 'late_payment'
+export type ClientEvent =
+  | 'confirmed' | 'rescheduled' | 'reminder' | 'client_cancelled'
+  | 'deposit_requested'   // agendamento criado, falta pagar o sinal (manda o PIX)
+  | 'deposit_paid'        // sinal caiu → agendamento confirmado
+  | 'deposit_expired'     // prazo venceu sem pagamento → horário liberado
 
 export interface SendMeta {
   tenantId:       number
-  kind:           'bot' | 'notification' | 'reminder' | 'summary'
+  kind:           'bot' | 'notification' | 'reminder' | 'summary' | 'broadcast'
   customerId?:    string
   appointmentId?: string
   // Tenant premium envia pela instância própria; sem instance cai no número central
@@ -30,6 +34,10 @@ export interface ApptInfo {
   endTime?:     string
   oldDate?:     string   // só para evento reschedule
   oldStartTime?: string
+  depositAmount?: number  // sinal (0/undefined = sem sinal)
+  pixCode?:      string   // PIX copia e cola
+  payUntil?:     string   // HH:MM limite pra pagar
+  whenLabel?:    string   // "amanhã" / "hoje" (lembrete)
 }
 
 function formatDate(iso: string): string {
@@ -77,6 +85,8 @@ async function recordMessage(
   }
 }
 
+export { formatDate, formatPrice, formatPhone, normalizePhone }
+
 export async function sendText(toPhone: string, text: string, meta?: SendMeta): Promise<void> {
   if (meta && DEMO_TENANT_IDS.has(meta.tenantId)) {
     console.info(`[whatsapp] tenant demo ${meta.tenantId} — envio ignorado`)
@@ -120,9 +130,12 @@ export async function notifyAppt(
   const link  = (SITE_BASE_URL && studioSlug) ? `\n👉 ${SITE_BASE_URL}/${studioSlug}/admin` : ''
 
   let text: string
+  const deposit = appt.depositAmount ? `\n✅ Sinal pago: ${formatPrice(appt.depositAmount)}` : ''
   if (event === 'new') {
     const range = appt.endTime ? ` → ${appt.endTime}` : ''
-    text = `📅 *Novo agendamento!*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n💰 ${price}\n🕐 ${date} às ${appt.startTime}${range}${link}`
+    text = `📅 *Novo agendamento!*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n💰 ${price}${deposit}\n🕐 ${date} às ${appt.startTime}${range}${link}`
+  } else if (event === 'late_payment') {
+    text = `⚠️ *Sinal pago depois do prazo*\n👤 ${appt.clientName}\n📱 ${phone}\n💰 ${formatPrice(appt.depositAmount ?? 0)}\n🗓️ ${date} às ${appt.startTime}\n\nO horário já tinha sido liberado e foi ocupado por outra cliente. Combine um novo horário com ela ou devolva o PIX pelo Mercado Pago.${link}`
   } else if (event === 'reschedule') {
     const range   = appt.endTime ? ` → ${appt.endTime}` : ''
     const oldLine = (appt.oldDate && appt.oldStartTime)
@@ -136,6 +149,15 @@ export async function notifyAppt(
   }
 
   await sendText(toPhone, text, meta)
+}
+
+/** Mensagem com o PIX do sinal — usada pelo WhatsApp (site) e pela resposta do bot. */
+export function depositRequestText(appt: ApptInfo, studioName: string): string {
+  const date  = formatDate(appt.date)
+  const until = appt.payUntil ? ` até as *${appt.payUntil}*` : ''
+  return `Oi! 💅 Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, pague o sinal de *${formatPrice(appt.depositAmount ?? 0)}* via PIX${until}. Depois disso o horário é liberado.`
+    + (appt.pixCode ? `\n\nPIX copia e cola 👇\n\n${appt.pixCode}` : '')
+    + `\n\nAssim que o pagamento cair, eu te aviso por aqui ✅`
 }
 
 export async function notifyClient(
@@ -166,7 +188,15 @@ export async function notifyClient(
       : ''
     text = `Oi! 👋 Aqui é a assistente de agenda da *${studioName}*.\n\nSua remarcação foi confirmada!${oldLine}\n📅 Agora: ${date} às ${appt.startTime}${range}\n✨ ${appt.serviceName}\n💰 ${price}${contact}`
   } else if (event === 'reminder') {
-    text = `Oi! 🌸 Aqui é a assistente de agenda da *${studioName}*.\n\nLembrando do seu agendamento que está se aproximando:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 ${price}${contact}`
+    const when = appt.whenLabel ? ` é *${appt.whenLabel}*` : ' está se aproximando'
+    text = `Oi! 🌸 Aqui é a assistente de agenda da *${studioName}*.\n\nLembrando que seu horário${when}:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 ${price}${contact}`
+  } else if (event === 'deposit_requested') {
+    text = depositRequestText(appt, studioName)
+  } else if (event === 'deposit_paid') {
+    const rest = Math.max(0, appt.totalPrice - (appt.depositAmount ?? 0))
+    text = `Oi! 💅 Aqui é a assistente de agenda da *${studioName}*.\n\nRecebemos seu sinal de *${formatPrice(appt.depositAmount ?? 0)}* e seu horário está *confirmado*!\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 Restante no dia: ${formatPrice(rest)}${contact}`
+  } else if (event === 'deposit_expired') {
+    text = `Oi! Aqui é a assistente de agenda da *${studioName}*.\n\nO prazo pra pagar o sinal do seu horário de ${date} às ${appt.startTime} terminou, então ele foi liberado. 😕\n\nSe ainda quiser, é só agendar de novo:${bookLink}`
   } else {
     text = `Oi! Aqui é a assistente de agenda da *${studioName}*.\n\nSeu cancelamento foi confirmado.\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPara reagendar quando quiser:${bookLink} 💅`
   }

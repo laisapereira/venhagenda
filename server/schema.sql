@@ -1,7 +1,7 @@
 -- venhagenda — Schema PostgreSQL (instalações novas)
 -- Execute: psql "postgresql://user:pass@localhost:5434/evolution" -f server/schema.sql
 -- Em produção: montado em /docker-entrypoint-initdb.d/ para rodar automaticamente
--- Bancos existentes: usar server/migrations/ (001..003), nunca este arquivo.
+-- Bancos existentes: usar server/migrations/ (001..006), nunca este arquivo.
 --
 -- Nomenclatura B2B2C:
 --   tenants   = o B  (a empreendedora/estúdio, dona da agenda)
@@ -28,7 +28,21 @@ CREATE TABLE IF NOT EXISTS tenants (
   work_start         TIME NOT NULL DEFAULT '09:00',
   work_end           TIME NOT NULL DEFAULT '18:00',
   notification_phone TEXT,                               -- avisos pra dona (55+DDD+numero)
-  created_at         TIMESTAMPTZ DEFAULT NOW()
+  lunch_start        TIME,                               -- almoço: some dos horários livres
+  lunch_end          TIME,
+  allow_reschedule   BOOLEAN NOT NULL DEFAULT false,     -- cliente pode remarcar sozinha?
+  deposit_percent    INT     NOT NULL DEFAULT 0,         -- sinal via PIX (0 = sem sinal)
+  payment_timeout_min INT    NOT NULL DEFAULT 30,        -- prazo pra pagar o sinal
+  mp_access_token_enc   TEXT,                            -- Mercado Pago, cifrado (lib/secrets.ts)
+  mp_webhook_secret_enc TEXT,
+  broadcast_enabled  BOOLEAN NOT NULL DEFAULT false,     -- transmissão semanal (segunda)
+  broadcast_note     TEXT,                               -- recado opcional da dona
+  created_at         TIMESTAMPTZ DEFAULT NOW(),
+  CONSTRAINT tenants_lunch_check CHECK (
+    (lunch_start IS NULL AND lunch_end IS NULL)
+    OR (lunch_start IS NOT NULL AND lunch_end IS NOT NULL AND lunch_start < lunch_end)),
+  CONSTRAINT tenants_deposit_check CHECK (deposit_percent BETWEEN 0 AND 100),
+  CONSTRAINT tenants_payment_timeout_check CHECK (payment_timeout_min BETWEEN 5 AND 30)
 );
 
 -- ── users (login admin da dona do estúdio) ───────────────────
@@ -53,7 +67,7 @@ CREATE TABLE IF NOT EXISTS services (
   emoji                TEXT          NOT NULL DEFAULT '💅',
   slug                 TEXT,
   active               BOOLEAN       NOT NULL DEFAULT true,
-  reminder_days_before INT           NOT NULL DEFAULT 2 CHECK (reminder_days_before >= 0),
+  reminder_days_before INT           NOT NULL DEFAULT 1 CHECK (reminder_days_before >= 0),
   created_at           TIMESTAMPTZ   DEFAULT NOW()
 );
 
@@ -65,6 +79,7 @@ CREATE TABLE IF NOT EXISTS customers (
   name       TEXT  NOT NULL,
   phone      TEXT  NOT NULL UNIQUE,
   tenant_ids INT[] NOT NULL,
+  broadcast_opt_out BOOLEAN NOT NULL DEFAULT false,  -- respondeu SAIR na transmissão
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_customers_tenant_ids ON customers USING GIN (tenant_ids);
@@ -73,6 +88,8 @@ CREATE INDEX IF NOT EXISTS idx_customers_tenant_ids ON customers USING GIN (tena
 -- services: snapshot JSONB [{id, name, price, duration, emoji, color}] congelado
 -- no momento do booking — histórico não muda se o serviço mudar depois.
 -- reminder_date = date - max(reminder_days_before dos serviços escolhidos)
+-- status 'pending' = aguardando o sinal via PIX (ver payments); ocupa o horário
+-- até pagar ou o prazo vencer (cron cancela e libera)
 CREATE TABLE IF NOT EXISTS appointments (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id      INT   NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -90,6 +107,7 @@ CREATE TABLE IF NOT EXISTS appointments (
   reminder_date  DATE  NOT NULL,
   reminder_sent  BOOLEAN NOT NULL DEFAULT false,
   notes          TEXT,
+  deposit_amount NUMERIC(10,2) NOT NULL DEFAULT 0,
   created_at     TIMESTAMPTZ DEFAULT NOW(),
   updated_at     TIMESTAMPTZ DEFAULT NOW()
 );
@@ -110,8 +128,8 @@ CREATE TABLE IF NOT EXISTS time_blocks (
 
 -- ── messages (tabela-fato: histórico completo WhatsApp) ──────
 -- Outbound: gravadas por server/src/lib/whatsapp.ts a cada envio via UazAPI.
--- Inbound: serão gravadas pelo fluxo n8n (futuro) — external_id + instance
--- têm UNIQUE parcial para dedupe de webhook.
+-- Inbound: gravadas por POST /api/bot/context (chamado pelo n8n) — external_id
+-- + instance têm UNIQUE parcial para dedupe de webhook.
 CREATE TABLE IF NOT EXISTS messages (
   id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id         INT  NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -121,7 +139,7 @@ CREATE TABLE IF NOT EXISTS messages (
   phone             TEXT NOT NULL,
   direction         TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   kind              TEXT NOT NULL DEFAULT 'bot'
-                      CHECK (kind IN ('bot', 'notification', 'reminder', 'summary')),
+                      CHECK (kind IN ('bot', 'notification', 'reminder', 'summary', 'broadcast')),
   body              TEXT NOT NULL,
   whatsapp_instance TEXT,
   external_id       TEXT,           -- id da mensagem no UazAPI
@@ -135,11 +153,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_external ON messages (whatsapp_in
   WHERE external_id IS NOT NULL;
 
 -- ── bot_sessions ─────────────────────────────────────────────
--- EXCEÇÃO de nomenclatura: studio_id mantido por contrato com o fluxo n8n,
--- que faz SQL direto nesta tabela (select + upsert). Renomear para tenant_id
--- somente junto com a atualização do fluxo.
+-- Estado da conversa do bot. Só a API lê/escreve (rotas /api/bot/*);
+-- o fluxo n8n não faz SQL direto.
 CREATE TABLE IF NOT EXISTS bot_sessions (
-  studio_id  INT          NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  tenant_id  INT          NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   phone      VARCHAR(20)  NOT NULL,
   push_name  VARCHAR(100) NOT NULL DEFAULT '',
   intent     VARCHAR(20)  NOT NULL DEFAULT 'none',
@@ -148,7 +165,38 @@ CREATE TABLE IF NOT EXISTS bot_sessions (
   history    JSONB        NOT NULL DEFAULT '[]',
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
-  PRIMARY KEY (studio_id, phone)
+  PRIMARY KEY (tenant_id, phone)
+);
+
+-- ── payments (sinal via PIX — Mercado Pago) ──────────────────
+-- 1 cobrança por agendamento. external_id UNIQUE = idempotência do webhook.
+CREATE TABLE IF NOT EXISTS payments (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id      INT  NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  appointment_id UUID NOT NULL UNIQUE REFERENCES appointments(id) ON DELETE CASCADE,
+  provider       TEXT NOT NULL DEFAULT 'mercadopago',
+  external_id    TEXT,
+  amount         NUMERIC(10,2) NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','approved','expired','cancelled','refund_needed','failed')),
+  pix_qr_code    TEXT,
+  pix_qr_base64  TEXT,
+  ticket_url     TEXT,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  paid_at        TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments (provider, external_id) WHERE external_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_payments_pending ON payments (expires_at) WHERE status = 'pending';
+
+-- ── broadcast_runs (transmissão semanal: 1 envio por tenant/semana) ──
+CREATE TABLE IF NOT EXISTS broadcast_runs (
+  tenant_id  INT  NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  week_start DATE NOT NULL,
+  recipients INT  NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (tenant_id, week_start)
 );
 
 -- ── trigger: updated_at ──────────────────────────────────────
@@ -160,6 +208,11 @@ $$;
 DROP TRIGGER IF EXISTS appointments_updated_at ON appointments;
 CREATE TRIGGER appointments_updated_at
   BEFORE UPDATE ON appointments
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+DROP TRIGGER IF EXISTS payments_updated_at ON payments;
+CREATE TRIGGER payments_updated_at
+  BEFORE UPDATE ON payments
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 DROP TRIGGER IF EXISTS bot_sessions_updated_at ON bot_sessions;
@@ -181,7 +234,8 @@ SELECT
   a.services->0->>'color'     AS service_color,
   a.services->0->>'emoji'     AS service_emoji,
   (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
-     FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS all_service_names
+     FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS all_service_names,
+  a.deposit_amount
 FROM appointments a
 JOIN customers c ON c.id = a.customer_id;
 
@@ -191,12 +245,16 @@ RETURNS TABLE(slot_time TIME)
 LANGUAGE plpgsql AS $$
 DECLARE
   v_duration INT; v_dow INT; v_work_days TEXT;
-  v_work_start TIME; v_work_end TIME; v_slot TIME; v_end TIME;
+  v_work_start TIME; v_work_end TIME; v_lunch_start TIME; v_lunch_end TIME;
+  v_now TIMESTAMP; v_slot TIME; v_end TIME;
 BEGIN
+  v_now := NOW() AT TIME ZONE 'America/Sao_Paulo';
+  IF p_date < v_now::DATE THEN RETURN; END IF;
+
   v_dow := EXTRACT(ISODOW FROM p_date);
 
-  SELECT work_days, work_start, work_end
-    INTO v_work_days, v_work_start, v_work_end
+  SELECT work_days, work_start, work_end, lunch_start, lunch_end
+    INTO v_work_days, v_work_start, v_work_end, v_lunch_start, v_lunch_end
   FROM tenants WHERE id = p_tenant_id;
   IF NOT FOUND THEN RETURN; END IF;
 
@@ -213,19 +271,21 @@ BEGIN
   v_slot := v_work_start;
   LOOP
     v_end := v_slot + (v_duration || ' minutes')::INTERVAL;
-    EXIT WHEN v_end > v_work_end;
+    EXIT WHEN v_end > v_work_end OR v_end <= v_slot;  -- <= protege contra virada da meia-noite
 
-    IF NOT EXISTS (
-      SELECT 1 FROM appointments
-      WHERE date = p_date AND tenant_id = p_tenant_id
-        AND status <> 'cancelled'
-        AND start_time < v_end AND end_time > v_slot
-    ) AND NOT EXISTS (
-      SELECT 1 FROM time_blocks
-      WHERE p_date BETWEEN start_date AND end_date
-        AND tenant_id = p_tenant_id
-        AND start_time < v_end AND end_time > v_slot
-    ) THEN
+    IF NOT (p_date = v_now::DATE AND v_slot <= v_now::TIME)
+       AND NOT (v_lunch_start IS NOT NULL AND v_slot < v_lunch_end AND v_end > v_lunch_start)
+       AND NOT EXISTS (
+         SELECT 1 FROM appointments
+         WHERE date = p_date AND tenant_id = p_tenant_id
+           AND status <> 'cancelled'
+           AND start_time < v_end AND end_time > v_slot
+       ) AND NOT EXISTS (
+         SELECT 1 FROM time_blocks
+         WHERE p_date BETWEEN start_date AND end_date
+           AND tenant_id = p_tenant_id
+           AND start_time < v_end AND end_time > v_slot
+       ) THEN
       slot_time := v_slot; RETURN NEXT;
     END IF;
 
@@ -245,11 +305,13 @@ ALTER TABLE customers     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE appointments  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE time_blocks   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE payments      ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY rls_users         ON users         USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_services      ON services      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_appointments  ON appointments  USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_time_blocks   ON time_blocks   USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
+CREATE POLICY rls_payments      ON payments      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_messages      ON messages      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_customers     ON customers     USING (
   current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)=''

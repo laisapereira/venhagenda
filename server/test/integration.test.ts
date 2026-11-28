@@ -1,0 +1,368 @@
+// Teste de integração da API contra um Postgres DESCARTÁVEL.
+//
+//   TEST_DATABASE_URL=postgresql://user@localhost:5499/venhagenda_test npm test
+//
+// ⚠️ Apaga e recria o schema `public` do banco apontado. Nunca use o banco real.
+// Mercado Pago e UazAPI são simulados por um servidor HTTP local (sem contas reais).
+
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer, type Server } from 'node:http'
+import { createHmac } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
+
+const DB = process.env.TEST_DATABASE_URL
+if (!DB) throw new Error('Defina TEST_DATABASE_URL (banco descartável) para rodar os testes.')
+
+// ── fakes: Mercado Pago + UazAPI ──────────────────────────────────────────────
+const sent: { number: string; text: string }[] = []
+const mpPayments = new Map<string, any>()
+let mpSeq = 1000
+const fake: Server = createServer((req, res) => {
+  let raw = ''
+  req.on('data', c => (raw += c))
+  req.on('end', () => {
+    const body = raw ? JSON.parse(raw) : {}
+    const json = (code: number, data: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
+    const url = req.url ?? ''
+    if (req.method === 'POST' && url === '/send/text') { sent.push(body); return json(200, { id: `msg-${sent.length}` }) }
+    if (req.method === 'POST' && url === '/v1/payments') {
+      const id = String(++mpSeq)
+      const p = { id: Number(id), status: 'pending', transaction_amount: body.transaction_amount, external_reference: body.external_reference,
+        date_approved: null, point_of_interaction: { transaction_data: { qr_code: `PIX-COPIA-E-COLA-${id}`, qr_code_base64: 'aGk=', ticket_url: 'https://mp.test/t' } } }
+      mpPayments.set(id, p); return json(201, p)
+    }
+    const m = url.match(/^\/v1\/payments\/(\d+)$/)
+    if (m && mpPayments.has(m[1])) {
+      const p = mpPayments.get(m[1])
+      if (req.method === 'PUT') p.status = body.status
+      return json(200, p)
+    }
+    json(404, { error: 'not found' })
+  })
+})
+
+let api = ''
+let apiServer: Server | undefined
+let pool: any
+let jobs: any
+let encryptSecret: (s: string) => string
+const BOT_KEY = 'bot-test-key'
+const WEBHOOK_SECRET = 'whsec-test'
+
+async function http(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  const res = await fetch(`${api}${path}`, {
+    method, headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await res.text()
+  return { status: res.status, body: text ? JSON.parse(text) : null }
+}
+const bot = (path: string, body: unknown) => http('POST', `/api/bot${path}`, body, { 'x-api-key': BOT_KEY })
+
+/** Data (BRT) daqui a N dias — o estúdio de teste trabalha todos os dias. */
+function futureDate(days = 2): string {
+  const d = new Date(Date.now() + days * 86400000)
+  return d.toLocaleDateString('sv-SE', { timeZone: 'America/Sao_Paulo' })
+}
+const tomorrow = () => futureDate(1)
+
+function signedWebhookHeaders(dataId: string) {
+  const ts = String(Date.now())
+  const requestId = `req-${Math.random()}`
+  const v1 = createHmac('sha256', WEBHOOK_SECRET).update(`id:${dataId};request-id:${requestId};ts:${ts};`).digest('hex')
+  return { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': requestId }
+}
+
+let token = ''
+let tenantId = 0
+const SLUG = 'studio-teste'
+const OWNER = '5571988887777'
+
+before(async () => {
+  await new Promise<void>(r => fake.listen(0, r))
+  const fakeUrl = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`
+  Object.assign(process.env, {
+    DATABASE_URL: DB, JWT_SECRET: 'test-secret', BOT_API_KEY: BOT_KEY, SECRETS_KEY: 'test-secrets-key',
+    UAZAPI_URL: fakeUrl, UAZAPI_TOKEN: 't', UAZAPI_INSTANCE: 'central', MP_API_URL: fakeUrl,
+    SITE_BASE_URL: 'https://venhagenda.test', API_PUBLIC_URL: 'https://api.venhagenda.test',
+  })
+
+  pool = (await import('../src/db.js')).pool
+  await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;')
+  await pool.query(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
+
+  encryptSecret = (await import('../src/lib/secrets.js')).encryptSecret
+  jobs = (await import('../src/lib/scheduledNotifs.js')).jobs
+  const { app } = await import('../src/app.js')
+  apiServer = app.listen(0)
+  await new Promise(r => apiServer!.once('listening', r))
+  api = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`
+
+  const setup = await http('POST', '/api/auth/setup', { email: 'dona@teste.com', password: 'segredo123', studio_name: 'Studio Teste', slug: SLUG })
+  assert.equal(setup.status, 201, JSON.stringify(setup.body))
+  token = setup.body.token
+  tenantId = (await pool.query('SELECT id FROM tenants WHERE slug = $1', [SLUG])).rows[0].id
+  // Trabalha todos os dias, 09–18, almoço 12–13
+  await pool.query(`UPDATE tenants SET work_days = '1,2,3,4,5,6,7', notification_phone = $2 WHERE id = $1`, [tenantId, OWNER])
+})
+
+after(async () => {
+  apiServer?.close()
+  fake.close()
+  await pool?.end()
+})
+
+const admin = () => ({ Authorization: `Bearer ${token}` })
+
+// ── 1. Almoço bloqueado ───────────────────────────────────────────────────────
+test('almoço some dos horários livres e não aceita agendamento', async () => {
+  const cfg = await http('PATCH', '/api/config', { lunch_start: '12:00', lunch_end: '13:00' }, admin())
+  assert.equal(cfg.status, 204)
+
+  const date = futureDate(3)
+  const slots = await http('GET', `/api/slots/available?date=${date}&service_id=3&studio=${SLUG}`) // Mão Normal 45min
+  const times: string[] = slots.body.slots.map((s: any) => s.start)
+  assert.ok(times.includes('11:00'), 'antes do almoço continua livre')
+  assert.ok(!times.includes('11:30'), '11:30 + 45min invade o almoço')
+  assert.ok(!times.includes('12:00') && !times.includes('12:30'), 'almoço bloqueado')
+  assert.ok(times.includes('13:00'), 'depois do almoço volta')
+
+  const booked = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Ana', client_phone: '71999990001', service_id: 3, date, start_time: '12:00', created_via: 'website',
+  })
+  assert.equal(booked.status, 409)
+})
+
+// ── 2. Sinal 50% via PIX + webhook ────────────────────────────────────────────
+let pendingId = ''
+let mpId = ''
+test('com sinal ativo, agendamento fica pendente e manda o PIX pelo WhatsApp', async () => {
+  await http('PATCH', '/api/config', { deposit_percent: 50, payment_timeout_min: 30, mp_access_token: 'APP_USR-tenant-token', mp_webhook_secret: WEBHOOK_SECRET }, admin())
+
+  sent.length = 0
+  const res = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Bruna Lima', client_phone: '71999990002', service_id: 1, date: futureDate(4), start_time: '09:00', created_via: 'website',
+  })
+  assert.equal(res.status, 201, JSON.stringify(res.body))
+  assert.equal(res.body.status, 'pending')
+  assert.equal(res.body.deposit_amount, 20)            // 50% de R$ 40
+  assert.match(res.body.payment.pix_code, /^PIX-COPIA-E-COLA-/)
+  pendingId = res.body.id
+  mpId = res.body.payment.pix_code.split('-').pop()
+
+  await new Promise(r => setTimeout(r, 150))           // avisos são assíncronos
+  const toClient = sent.find(m => m.number === '5571999990002')
+  assert.ok(toClient?.text.includes('PIX copia e cola'), 'cliente recebe o PIX')
+  assert.ok(!sent.some(m => m.number === OWNER), 'dona só é avisada quando o sinal cair')
+
+  // credencial fica cifrada no banco e mascarada no painel
+  const row = (await pool.query('SELECT mp_access_token_enc FROM tenants WHERE id = $1', [tenantId])).rows[0]
+  assert.ok(row.mp_access_token_enc.startsWith('v1:') && !row.mp_access_token_enc.includes('APP_USR'))
+  const me = await http('GET', '/api/config/me', undefined, admin())
+  assert.equal(me.body.mp_access_token, '••••oken')
+})
+
+test('webhook com assinatura inválida é recusado', async () => {
+  const r = await http('POST', `/api/payments/mercadopago/webhook?tenant=${SLUG}&type=payment&data.id=${mpId}`,
+    { type: 'payment', data: { id: mpId } }, { 'x-signature': 'ts=1,v1=deadbeef', 'x-request-id': 'x' })
+  assert.equal(r.status, 401)
+})
+
+test('pagamento aprovado confirma o horário e avisa as duas (e é idempotente)', async () => {
+  mpPayments.get(mpId).status = 'approved'
+  mpPayments.get(mpId).date_approved = new Date().toISOString()
+  sent.length = 0
+  const path = `/api/payments/mercadopago/webhook?tenant=${SLUG}&type=payment&data.id=${mpId}`
+  const first = await http('POST', path, { type: 'payment', data: { id: mpId } }, signedWebhookHeaders(mpId))
+  assert.equal(first.status, 200)
+  assert.equal(first.body.outcome, 'confirmed')
+
+  const again = await http('POST', path, { type: 'payment', data: { id: mpId } }, signedWebhookHeaders(mpId))
+  assert.equal(again.body.outcome, 'already', 'reenvio do MP não confirma duas vezes')
+
+  const appt = (await pool.query('SELECT status FROM appointments WHERE id = $1', [pendingId])).rows[0]
+  assert.equal(appt.status, 'confirmed')
+  await new Promise(r => setTimeout(r, 150))
+  assert.ok(sent.some(m => m.number === '5571999990002' && m.text.includes('Recebemos seu sinal')))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Sinal pago: R$ 20,00')))
+})
+
+// ── 3. Prazo de 30 min vencido libera o horário ───────────────────────────────
+test('sinal não pago no prazo: cron cancela, libera o horário e avisa a cliente', async () => {
+  const date = futureDate(5)
+  const res = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Carla', client_phone: '71999990003', service_id: 2, date, start_time: '10:00', created_via: 'website',
+  })
+  assert.equal(res.body.status, 'pending')
+  await pool.query(`UPDATE payments SET expires_at = NOW() - INTERVAL '1 minute' WHERE appointment_id = $1`, [res.body.id])
+
+  sent.length = 0
+  await jobs.expirePayments()
+  const appt = (await pool.query('SELECT status, notes FROM appointments WHERE id = $1', [res.body.id])).rows[0]
+  assert.equal(appt.status, 'cancelled')
+  const pay = (await pool.query('SELECT status FROM payments WHERE appointment_id = $1', [res.body.id])).rows[0]
+  assert.equal(pay.status, 'expired')
+  const mpStatus = [...mpPayments.values()].find(p => p.external_reference === res.body.id).status
+  assert.equal(mpStatus, 'cancelled', 'cobrança cancelada no Mercado Pago')
+
+  const slots = await http('GET', `/api/slots/available?date=${date}&service_id=2&studio=${SLUG}`)
+  assert.ok(slots.body.slots.some((s: any) => s.start === '10:00'), 'horário voltou a ficar livre')
+  await new Promise(r => setTimeout(r, 150))
+  assert.ok(sent.some(m => m.number === '5571999990003' && m.text.includes('prazo')))
+})
+
+test('pagou depois do prazo e o horário já foi ocupado: marca devolução e avisa a dona', async () => {
+  const date = futureDate(6)
+  const first = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Dani', client_phone: '71999990004', service_id: 2, date, start_time: '14:00', created_via: 'website',
+  })
+  await pool.query(`UPDATE payments SET expires_at = NOW() - INTERVAL '1 minute' WHERE appointment_id = $1`, [first.body.id])
+  await jobs.expirePayments()
+  // outra pessoa pega o horário (pelo painel, sem sinal)
+  const other = await http('POST', '/api/appointments', {
+    client_name: 'Elis', client_phone: '71999990005', service_id: 2, date, start_time: '14:00', created_via: 'panel',
+  }, admin())
+  assert.equal(other.body.status, 'confirmed')
+
+  const id = first.body.payment.pix_code.split('-').pop()
+  mpPayments.get(id).status = 'approved'
+  sent.length = 0
+  const r = await http('POST', `/api/payments/mercadopago/webhook?tenant=${SLUG}&type=payment&data.id=${id}`,
+    { type: 'payment', data: { id } }, signedWebhookHeaders(id))
+  assert.equal(r.body.outcome, 'late_conflict')
+  const pay = (await pool.query('SELECT status FROM payments WHERE appointment_id = $1', [first.body.id])).rows[0]
+  assert.equal(pay.status, 'refund_needed')
+  await new Promise(r => setTimeout(r, 150))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('depois do prazo')))
+})
+
+// ── 4. Remarcação desligada por padrão ────────────────────────────────────────
+test('remarcação é recusada quando o estúdio não permite', async () => {
+  await http('PATCH', '/api/config', { deposit_percent: 0 }, admin())
+  const orig = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Fê', client_phone: '71999990006', service_id: 3, date: futureDate(7), start_time: '09:00', created_via: 'website',
+  })
+  const body = { studio: SLUG, client_name: 'Fê', client_phone: '71999990006', service_id: 3, date: futureDate(7), start_time: '15:00', created_via: 'website', reschedule_id: orig.body.id }
+  const denied = await http('POST', '/api/appointments', body)
+  assert.equal(denied.status, 403)
+
+  await http('PATCH', '/api/config', { allow_reschedule: true }, admin())
+  const ok = await http('POST', '/api/appointments', body)
+  assert.equal(ok.status, 201)
+  const old = (await pool.query('SELECT status FROM appointments WHERE id = $1', [orig.body.id])).rows[0]
+  assert.equal(old.status, 'cancelled')
+  await http('PATCH', '/api/config', { allow_reschedule: false }, admin())
+})
+
+// ── 5. Bot (n8n → API) ────────────────────────────────────────────────────────
+test('bot: n8n sem a chave não entra', async () => {
+  const r = await http('POST', '/api/bot/context', { phone: '71999990010', text: 'oi' })
+  assert.equal(r.status, 401)
+})
+
+test('bot: contexto → oferece horários → cliente responde o número → agenda', async () => {
+  const phone = '5571999990010'
+  const ctx = await bot('/context', { instance: 'central', phone, push_name: 'Gabi', text: `Oi #${SLUG} quero fazer mão`, message_id: 'wamid-1' })
+  assert.equal(ctx.body.status, 'ok')
+  assert.equal(ctx.body.tenant.slug, SLUG)
+  assert.ok(ctx.body.services.length >= 5)
+
+  const dup = await bot('/context', { instance: 'central', phone, push_name: 'Gabi', text: `Oi #${SLUG} quero fazer mão`, message_id: 'wamid-1' })
+  assert.equal(dup.body.status, 'duplicate', 'webhook repetido não processa 2x')
+
+  sent.length = 0
+  // LLM do n8n devolve só intenção + dados; a API escolhe os horários
+  const offer = await bot('/turn', { tenant_id: tenantId, phone, push_name: 'Gabi', text: 'quero fazer mão',
+    llm: { action: 'check_slots', intent: 'agendar', data: { service: 'Mão Normal' } } })
+  assert.equal(offer.body.action, 'check_slots')
+  assert.match(offer.body.reply, /^Pra \*Mão Normal\*/)
+  assert.match(offer.body.reply, /\n1 — /)
+  assert.ok(sent.some(m => m.number === phone), 'API envia a resposta pela UazAPI')
+
+  await bot('/context', { instance: 'central', phone, push_name: 'Gabi', text: '1', message_id: 'wamid-2' })
+  const done = await bot('/turn', { tenant_id: tenantId, phone, push_name: 'Gabi', text: '1',
+    llm: { action: 'create_appointment', intent: 'agendar', data: { option: 1 } } })
+  assert.equal(done.body.action, 'create_appointment', done.body.reply)
+  assert.match(done.body.reply, /Agendei! ✅/)
+  const appt = (await pool.query(`SELECT a.status, a.created_via FROM appointments a JOIN customers c ON c.id = a.customer_id WHERE c.phone = $1`, [phone])).rows
+  assert.equal(appt.length, 1)
+  assert.equal(appt[0].created_via, 'bot')
+})
+
+test('bot: pedido de remarcação respeita a regra do estúdio', async () => {
+  const phone = '5571999990010'
+  const r = await bot('/turn', { tenant_id: tenantId, phone, push_name: 'Gabi', text: 'quero remarcar',
+    llm: { action: 'reschedule', intent: 'remarcar' } })
+  assert.equal(r.body.action, 'reschedule_disabled')
+  assert.match(r.body.reply, /não faz remarcação/)
+})
+
+test('bot: cancelar pelo número da lista', async () => {
+  const phone = '5571999990010'
+  await bot('/turn', { tenant_id: tenantId, phone, push_name: 'Gabi', text: 'cancelar', llm: { action: 'get_appointments', intent: 'cancelar' } })
+  const r = await bot('/turn', { tenant_id: tenantId, phone, push_name: 'Gabi', text: '1', llm: { action: 'cancel_appointment', intent: 'cancelar' } })
+  assert.equal(r.body.action, 'cancel_appointment', r.body.reply)
+  const left = (await pool.query(`SELECT count(*)::INT AS n FROM appointments a JOIN customers c ON c.id = a.customer_id WHERE c.phone = $1 AND a.status <> 'cancelled'`, [phone])).rows[0]
+  assert.equal(left.n, 0)
+})
+
+// ── 6. Lista de transmissão semanal ───────────────────────────────────────────
+test('transmissão: horários livres + recado, 1x por semana, respeita SAIR', async () => {
+  await http('PATCH', '/api/config', { broadcast_enabled: true, broadcast_note: 'Semana de promo no banho de gel ✨' }, admin())
+
+  const optOut = await bot('/context', { instance: 'central', phone: '5571999990002', text: 'SAIR', message_id: 'wamid-sair' })
+  assert.equal(optOut.body.status, 'opt_out')
+
+  const run = await bot('/broadcast/weekly', {})
+  const t = run.body.tenants.find((x: any) => x.tenant_slug === SLUG)
+  assert.ok(t, JSON.stringify(run.body))
+  assert.ok(t.recipients.length >= 1)
+  assert.ok(!t.recipients.some((r: any) => r.phone === '5571999990002'), 'quem respondeu SAIR fica de fora')
+  assert.match(t.recipients[0].text, /Semana de promo/)
+  assert.match(t.recipients[0].text, /Horários livres essa semana/)
+  assert.match(t.recipients[0].text, /responda SAIR/)
+
+  const again = await bot('/broadcast/weekly', {})
+  assert.ok(!again.body.tenants.some((x: any) => x.tenant_slug === SLUG), 'não manda 2x na mesma semana')
+
+  const blocked = await bot('/send', { tenant_id: tenantId, phone: '5571999990002', text: 'promo', kind: 'broadcast' })
+  assert.equal(blocked.body.reason, 'opt_out')
+})
+
+// ── 7. Lembrete 1 dia antes + resumo diário com receita ───────────────────────
+test('lembrete sai 1 dia antes dizendo "amanhã"', async () => {
+  const r = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Helô', client_phone: '71999990020', service_id: 3, date: tomorrow(), start_time: '16:00', created_via: 'website',
+  })
+  assert.equal(r.status, 201, JSON.stringify(r.body))
+  const appt = (await pool.query('SELECT reminder_date::TEXT, date::TEXT FROM appointments WHERE id = $1', [r.body.id])).rows[0]
+  assert.equal(appt.reminder_date, futureDate(0), 'reminder_date = data - 1')
+
+  sent.length = 0
+  await jobs.sendClientReminders()
+  const msg = sent.find(m => m.number === '5571999990020')
+  assert.ok(msg?.text.includes('é *amanhã*'), msg?.text)
+})
+
+test('resumo da manhã e fechamento trazem clientes e receita', async () => {
+  const today = futureDate(0)
+  // agendamento de hoje direto no banco (o horário de agora pode já ter passado)
+  const cust = (await pool.query(`INSERT INTO customers (name, phone, tenant_ids) VALUES ('Iris', '5571999990030', ARRAY[$1::INT]) RETURNING id`, [tenantId])).rows[0].id
+  await pool.query(
+    `INSERT INTO appointments (tenant_id, customer_id, services, total_price, total_duration, date, start_time, end_time, reminder_date)
+     VALUES ($1, $2, '[{"id":4,"name":"Banho de Gel","price":80,"duration":150}]', 80, 150, $3, '09:00', '11:30', $3)`,
+    [tenantId, cust, today])
+
+  sent.length = 0
+  await jobs.sendMorning()
+  const morning = sent.find(m => m.number === OWNER)
+  assert.ok(morning?.text.includes('Receita prevista'), morning?.text)
+  assert.ok(morning?.text.includes('Iris'))
+
+  sent.length = 0
+  await jobs.sendClosing()
+  const closing = sent.find(m => m.number === OWNER)
+  assert.ok(closing?.text.includes('Receita do dia: *R$ 80,00*'), closing?.text)
+  assert.ok(closing?.text.includes('Amanhã: 1 cliente'), closing?.text)
+})
