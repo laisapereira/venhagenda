@@ -89,7 +89,7 @@ export default function MyAppointments() {
           <PageTitle
             eyebrow="Área da cliente"
             title={clientName ? `Olá, ${clientName.split(" ")[0]}!` : "Meus agendamentos"}
-            sub={clientName ? "Aqui estão seus horários. Você pode remarcar ou cancelar por aqui." : "Digite o telefone que você usou pra agendar. Sem senha, sem cadastro."}
+            sub={clientName ? "Aqui estão seus horários. Toque em um deles pra ver detalhes ou cancelar." : "Digite o telefone que você usou pra agendar. Sem senha, sem cadastro."}
           />
         </div>
 
@@ -216,7 +216,8 @@ function ApptCard({ appt: a, muted, cancelled: isCancelled, onCancel, cancelling
           </div>
         </div>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
-          {a.status === "confirmed"  && <span style={{ fontSize: 11, fontWeight: 700, color: "#16a34a", background: "#dcfce7", borderRadius: 6, padding: "3px 8px" }}>confirmado</span>}
+          {a.status === "confirmed"  && <span style={{ fontSize: 11, fontWeight: 700, color: "#166534", background: "#dcfce7", borderRadius: 6, padding: "3px 8px" }}>confirmado</span>}
+          {a.status === "pending"    && <span style={{ fontSize: 11, fontWeight: 700, color: "#7A4A00", background: "#FCEBC7", borderRadius: 6, padding: "3px 8px" }}>aguardando sinal</span>}
           {a.status === "completed"  && <span style={{ fontSize: 11, fontWeight: 700, color: T.inkSoft, background: T.line, borderRadius: 6, padding: "3px 8px" }}>concluído</span>}
           {isCancelled               && <span style={{ fontSize: 11, fontWeight: 700, color: "#c2453b", background: "#fee2e2", borderRadius: 6, padding: "3px 8px" }}>cancelado</span>}
           <span style={{ fontSize: 11, color: T.inkSoft }}>{open ? "▲" : "▼"}</span>
@@ -238,13 +239,27 @@ function ApptCard({ appt: a, muted, cancelled: isCancelled, onCancel, cancelling
               <span>{brl(total)}</span>
             </div>
           )}
+          {a.pix_code && (
+            <div style={{ marginTop: 10, background: "#FFF7E6", border: "1px solid #F3D9A4", borderRadius: T.radiusSm, padding: "12px 14px" }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: T.ink, marginBottom: 6 }}>
+                Falta o sinal de {brl(Number(a.deposit_amount ?? 0))} pra confirmar
+              </div>
+              <div style={{ fontSize: 11.5, fontFamily: "monospace", color: T.inkSoft, wordBreak: "break-all", maxHeight: 48, overflow: "hidden" }}>{a.pix_code}</div>
+              <button type="button" onClick={() => navigator.clipboard?.writeText(a.pix_code!)} style={{ marginTop: 8, background: T.primary, color: T.primaryInk, border: "none", borderRadius: 10, padding: "9px 14px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: T.body }}>
+                Copiar código PIX
+              </button>
+            </div>
+          )}
           <div style={{ marginTop: 14, display: "flex", gap: 8 }}>
-            <a
-              href={`/book/${a.studio_slug}`}
-              style={{ flex: 1, background: T.primarySoft, color: T.primary, border: "none", borderRadius: T.radiusSm, padding: "11px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: T.body, textAlign: "center", textDecoration: "none", display: "block" }}
-            >
-              Remarcar 📅
-            </a>
+            {/* Próximos: "Remarcar" só se o estúdio permite. Passados/cancelados: agendar de novo. */}
+            {(muted || isCancelled || a.allow_reschedule) && (
+              <a
+                href={`/book/${a.studio_slug}`}
+                style={{ flex: 1, background: T.primarySoft, color: T.primary, border: "none", borderRadius: T.radiusSm, padding: "11px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: T.body, textAlign: "center", textDecoration: "none", display: "block" }}
+              >
+                {muted || isCancelled ? "Agendar de novo 📅" : "Remarcar 📅"}
+              </a>
+            )}
             {onCancel && (
               <button
                 onClick={() => {

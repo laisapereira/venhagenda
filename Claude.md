@@ -1,7 +1,7 @@
 # CLAUDE.md — venhagenda · Handoff para Claude Code
 
 > Este arquivo é lido automaticamente pelo Claude Code no início de cada sessão.
-> Última atualização: reflete o estado real do código em 2026-07 (o projeto evoluiu bastante além do plano inicial — ver "Como isso diverge do plano original" no fim).
+> Última atualização: reflete o estado real do código em 2026-11 (migration 006: sinal via PIX, almoço, remarcação opcional, transmissão semanal, bot híbrido n8n + API). Ver "Como isso diverge do plano original" no fim.
 
 ---
 
@@ -11,7 +11,7 @@
 
 1. **Página de agendamento pública** (`/book/:slug`) — cliente agenda sozinha
 2. **Painel admin** (`/:slug/admin`) — cada estúdio vê sua própria agenda
-3. **Bot do WhatsApp + notificações automáticas** — via n8n + UazAPI
+3. **Bot do WhatsApp + notificações automáticas** — UazAPI; o n8n cuida do canal e da IA, a API das regras (ver "Arquitetura híbrida")
 
 O primeiro cliente/piloto do sistema é uma **manicure**, mas a arquitetura já é multi-tenant: qualquer estúdio novo se cadastra em `/setup` e ganha seu próprio slug, serviços e configuração.
 
@@ -27,7 +27,9 @@ O primeiro cliente/piloto do sistema é uma **manicure**, mas a arquitetura já 
 | Auth admin | JWT (`jsonwebtoken`) + bcrypt, emitido por `/api/auth/login` |
 | Auth cliente | lookup só por telefone — **zero login, zero senha** (posicionamento do produto) |
 | Bot WhatsApp | **UazAPI** (não é mais Evolution API) |
-| Automação | n8n (self-hosted, container Docker) — fluxos em `/n8n/*.json` |
+| Automação | n8n (self-hosted) — **só canal + IA** (webhook UazAPI, áudio → texto, LLM, transmissão). Fluxos em `/n8n/*.json`, chamam `/api/bot/*` |
+| Pagamento | **Mercado Pago PIX** (sinal), token por estúdio cifrado (AES-256-GCM, `SECRETS_KEY`) — `server/src/lib/mercadopago.ts` |
+| Testes | `server/test/integration.test.ts` (node:test + Postgres descartável; Mercado Pago e UazAPI simulados) |
 | Lembretes/resumos | **cron nativo no backend** (`node-cron`, ver `server/src/lib/scheduledNotifs.ts`) — não depende do n8n |
 | Deploy | Docker Compose (`docker-compose.yaml`): postgres, n8n, redis, studio-api, studio-frontend |
 
@@ -42,7 +44,7 @@ Nomenclatura das tabelas (desde a migration 003):
 - `users` (era `admins`) = login administrativo da dona do estúdio.
 - `customers` (era `clients`) = o **C** — cliente final. É **global** (phone UNIQUE) com `tenant_ids INT[]` — a mesma pessoa não duplica entre estúdios; agendar num estúdio novo faz `array_append` do tenant.
 - `studio_config`/`tenant_config` **não existe mais** (migration 005): as 4 configs viraram colunas tipadas em `tenants` (`work_days`, `work_start`, `work_end`, `notification_phone`).
-- **Exceção**: `bot_sessions` mantém a coluna `studio_id` — o fluxo n8n faz SQL direto nela; renomear só junto com o fluxo.
+- `bot_sessions` usa `tenant_id` desde a migration 006 (antes era `studio_id`, porque o fluxo n8n antigo fazia SQL direto nela). Hoje só a API lê/escreve essa tabela.
 - **Contrato HTTP não mudou**: paths `/api/...`, bodies (`studio`, `studio_name`) e chaves JSON de resposta (`studio_name`, `service_id`, `all_services`...) continuam com os nomes antigos — n8n e frontend dependem deles. Só o interno (SQL, variáveis TS, claims JWT `tenant_id`/`tenant_slug`) foi renomeado.
 
 - **RLS no Postgres** isola dados por `tenant_id`. O middleware `requireAuth` (`server/src/middleware/auth.ts`) faz `SET app.tenant_id` na sessão do pool logo após validar o JWT (aceita claims legados `studio_id` de tokens antigos). Em `customers` a policy usa `tenant_ids @> ARRAY[...]`.
@@ -65,10 +67,21 @@ Nomenclatura das tabelas (desde a migration 003):
 Cada estúdio pode editar/adicionar serviços depois via `/:slug/admin/services` — isso não é mais fixo globalmente, é só o seed inicial.
 
 ### Horários de funcionamento
-- Configurável por estúdio nas colunas `tenants.work_days`/`work_start`/`work_end` (DEFAULT: seg–sex, 09:00–18:00), slots de 30 min.
-- A function `available_slots(p_date, p_service_id, p_tenant_id, p_duration)` no Postgres (`server/schema.sql`) já respeita `work_days`/`work_start`/`work_end` por estúdio, além de `time_blocks` (bloqueios manuais de agenda) e conflitos de horário.
+- Configurável por estúdio nas colunas `tenants.work_days` (ISO: 1=seg … 7=dom), `work_start`/`work_end` (DEFAULT: seg–sex, 09:00–18:00), slots de 30 min.
+- **Almoço**: `tenants.lunch_start`/`lunch_end` (ambos NULL = sem almoço).
+- A function `available_slots(p_date, p_service_id, p_tenant_id, p_duration)` no Postgres (`server/schema.sql`) respeita dias/horário, almoço, `time_blocks` (bloqueios manuais), conflitos e **não oferece horário que já passou** (fuso America/Sao_Paulo).
+- **Todas as regras de agendamento ficam em `server/src/lib/booking.ts`** (`createBooking`), usado pelo site, painel, API e bot. Fora do painel, o horário precisa estar em `available_slots`. `created_via: 'panel'` só vale com JWT da dona (encaixe fora da grade, sem sinal) — middleware `optionalAdmin`.
 - Um agendamento pode ter **múltiplos serviços**: coluna `appointments.services JSONB` — snapshot `[{id, name, price, duration, emoji, color}]` **congelado no momento do booking** (mudar o preço do serviço depois não altera o histórico). `total_price` e `total_duration` são persistidos. Não existe mais `appointments.service_id` nem a tabela `appointment_services`; o `service_id` do JSON de resposta é derivado do 1º item do snapshot.
-- Cada serviço tem `reminder_days_before` (default 2): quantos dias antes a cliente recebe o lembrete. No booking, `appointments.reminder_date = date - max(reminder_days_before dos serviços escolhidos)`.
+- Cada serviço tem `reminder_days_before` (**default 1** desde a migration 006): quantos dias antes a cliente recebe o lembrete. No booking, `appointments.reminder_date = date - max(reminder_days_before dos serviços escolhidos)`.
+
+### Sinal via PIX (Mercado Pago)
+- Por estúdio: `tenants.deposit_percent` (0 = sem sinal) e `payment_timeout_min` (5–30). Só cobra se o Mercado Pago estiver conectado (`mp_access_token_enc`).
+- Com sinal, o agendamento nasce `status = 'pending'` (ocupa o horário) + linha em `payments` com o PIX copia e cola. A dona só é avisada quando o sinal cai.
+- Webhook: `POST /api/payments/mercadopago/webhook?tenant=SLUG`. O corpo **nunca** é confiado: a API busca o pagamento no MP com o token do estúdio; valida `x-signature` se o estúdio cadastrou a assinatura secreta. Idempotente (`applyProviderPayment`).
+- Cron a cada minuto (`expireOverduePayments`): prazo vencido → consulta o MP mais uma vez (webhook perdido) → senão cancela o agendamento, cancela a cobrança no MP e avisa a cliente. Pagou depois do prazo: reconfirma se o horário ainda está livre; se não, `payments.status = 'refund_needed'` e a dona é avisada pra devolver.
+
+### Remarcação
+- `tenants.allow_reschedule` (**default false**). Desligado: API recusa `reschedule_id` (403), o bot oferece cancelar, e o site/área da cliente escondem "Remarcar". Sinal já pago acompanha o horário remarcado.
 
 ### Bloqueio manual de agenda
 - Tabela `time_blocks` agora usa **intervalo de datas** (`start_date`, `end_date`), não só um dia — dá pra bloquear "de 20/07 a 25/07" de uma vez (feriado, viagem, etc.).
@@ -84,16 +97,24 @@ Duas famílias de mensagem:
 Cron jobs automáticos (`server/src/lib/scheduledNotifs.ts`, roda dentro do próprio processo Express, `America/Sao_Paulo`):
 | Horário | O que faz |
 |---|---|
-| 07:00 seg–sex | Resumo da agenda do dia pra dona do estúdio |
-| 10:00 seg–sex | Quantos clientes ainda faltam hoje |
-| 17:30 seg–sex | Quem é a última cliente do dia |
-| 08:00 todo dia | Lembrete pra clientes: `reminder_date <= hoje AND date >= hoje AND NOT reminder_sent AND status = 'confirmed'` — marca `reminder_sent = true` após envio com sucesso |
+| 07:00 | Resumo do dia pra dona: clientes + **receita prevista**, sinais recebidos, pendentes de sinal |
+| 10:00 | Quantos clientes ainda faltam hoje |
+| 17:30 | Quem é a última cliente do dia |
+| 19:00 | **Fechamento**: atendidas, receita do dia, a receber no local, quantas amanhã |
+| 08:00 todo dia | Lembrete pra clientes ("é amanhã"): `reminder_date <= hoje AND date >= hoje AND NOT reminder_sent AND status = 'confirmed'` — marca `reminder_sent = true` após envio com sucesso |
+| a cada minuto | Sinal PIX vencido → libera o horário (ver "Sinal via PIX") |
+
+Os avisos da dona (07:00/10:00/17:30/19:00) saem só nos `work_days` de cada estúdio. `DISABLE_CRON=1` desliga tudo (útil em réplicas).
 
 ### Tabela `messages` (histórico WhatsApp)
-- Toda mensagem outbound enviada por `sendText()` é gravada em `messages` (tenant_id, customer_id, appointment_id, phone, direction, kind `bot|notification|reminder|summary`, body, whatsapp_instance, external_id do UazAPI, status). Mensagens inbound serão gravadas pelo n8n (futuro) — há UNIQUE parcial `(whatsapp_instance, external_id)` pra dedupe de webhook.
+- Toda mensagem outbound enviada por `sendText()` é gravada em `messages` (tenant_id, customer_id, appointment_id, phone, direction, kind `bot|notification|reminder|summary|broadcast`, body, whatsapp_instance, external_id do UazAPI, status). Inbound é gravada em `POST /api/bot/context`; o UNIQUE parcial `(whatsapp_instance, external_id)` descarta webhook repetido.
 - `sendText(toPhone, text, meta)` recebe `meta.instance`: tenant **premium** envia pela `tenants.whatsapp_instance` própria; **basic** cai no número central (`UAZAPI_INSTANCE` do env).
 
-O fluxo conversacional do bot (classificar serviço, pedir data, confirmar horário, pegar nome) vive nos fluxos n8n em `/n8n/` (`nailsbot-fluxo-completo-v5.json`), não em código do backend.
+### Arquitetura híbrida do bot (n8n = canal + IA, API = regras)
+- `n8n/venhagenda-bot.json`: webhook UazAPI → áudio vira texto (gpt-4o-mini-transcribe) → `POST /api/bot/context` → LLM devolve **só JSON** `{action, data}` → `POST /api/bot/turn`. O LLM nunca marca horário.
+- `/api/bot/turn` (`server/src/routes/bot.ts`) executa a ação com `createBooking`/`cancelByClient`, monta a resposta (horários numerados, PIX, etc.), envia pela UazAPI e salva `bot_sessions`.
+- `n8n/venhagenda-transmissao-semanal.json`: segunda 09:00 → `POST /api/bot/broadcast/weekly` (horários livres da semana + `tenants.broadcast_note`; 1 rodada por semana via `broadcast_runs`) → `/api/bot/send` uma a uma com intervalo. "SAIR" marca `customers.broadcast_opt_out`.
+- Todas as rotas `/api/bot/*` exigem `x-api-key: BOT_API_KEY`. O n8n **não** faz SQL direto. Fluxos antigos ficam em `n8n/legacy/` só como histórico. Detalhes: `n8n/README.md`.
 
 ---
 
@@ -101,7 +122,7 @@ O fluxo conversacional do bot (classificar serviço, pedir data, confirmar horá
 
 - Lookup só por telefone (`POST /api/client/appointments`) — **sempre retorna 200**, mesmo se o telefone não existir, para não permitir enumeração de números.
 - 3 seções: **próximos / passados / cancelados**.
-- Cliente pode remarcar (mostra popup com horário antigo vs novo) ou cancelar o próprio agendamento — isso dispara `client_cancel` nas notificações, diferenciado do cancelamento feito pela dona do estúdio.
+- Cliente pode cancelar o próprio agendamento — dispara `client_cancel`, diferenciado do cancelamento feito pela dona. Remarcar (popup com horário antigo vs novo) só se o estúdio tiver `allow_reschedule`. Agendamento aguardando sinal mostra o PIX copia e cola.
 - **Não existe (nem existirá) login com senha para a cliente final** — decisão de posicionamento "100% WhatsApp, zero login, zero senha". As colunas `email`/`password_hash` que sobraram em `customers` foram removidas na migration 004; `client_accounts` já tinha caído na 003. Se aparecer pedido de "conta da cliente", questionar antes de modelar.
 
 ---
@@ -114,6 +135,8 @@ O fluxo conversacional do bot (classificar serviço, pedir data, confirmar horá
 - RLS no Postgres por `tenant_id` (ver seção Multi-tenancy).
 - `app.set('trust proxy', 1)` pro rate limiting funcionar certo atrás do proxy do Railway.
 - Servidor recusa subir sem `JWT_SECRET` definido (`process.exit(1)` no boot).
+- Credenciais de terceiros por estúdio (token/assinatura do Mercado Pago) cifradas com AES-256-GCM (`server/src/lib/secrets.ts`, chave `SECRETS_KEY`); o painel só vê `••••1234`. Sem `SECRETS_KEY` a API se recusa a salvar.
+- Webhook de pagamento: assinatura HMAC (`x-signature`, anti-replay de 10 min) + revalidação na API do MP com o token do estúdio.
 
 ---
 
@@ -136,15 +159,20 @@ studio-nails/
 │   └── App.tsx
 ├── server/
 │   ├── schema.sql              # schema Postgres (instalações novas — via docker-entrypoint-initdb.d)
-│   ├── migrations/             # migrations manuais p/ bancos existentes (001..003)
+│   ├── migrations/             # migrations manuais p/ bancos existentes (001..006)
+│   ├── test/integration.test.ts # testes de integração (TEST_DATABASE_URL = banco descartável)
 │   └── src/
-│       ├── index.ts            # bootstrap Express, CORS, rate limit, rotas
+│       ├── index.ts            # valida env, sobe o app + crons
+│       ├── app.ts              # app Express (CORS, rate limit, rotas) — usado também pelos testes
 │       ├── db.ts                # pool pg
 │       ├── utils.ts             # resolveTenant(slug)
 │       ├── middleware/auth.ts   # requireAuth, botAuth
 │       ├── lib/
 │       │   ├── whatsapp.ts          # sendText/notifyAppt/notifyClient via UazAPI + grava em messages
-│       │   └── scheduledNotifs.ts   # cron jobs (resumos + lembrete por reminder_date)
+│       │   ├── booking.ts           # regras de agendamento, sinal PIX, expiração, cancelamento
+│       │   ├── mercadopago.ts       # PIX + consulta/cancelamento + assinatura do webhook
+│       │   ├── secrets.ts           # AES-256-GCM pras credenciais por estúdio
+│       │   └── scheduledNotifs.ts   # cron jobs (resumos com receita, fechamento, lembrete D-1, sinal vencido)
 │       └── routes/
 │           ├── auth.ts          # setup, login, change-password
 │           ├── appointments.ts
@@ -153,8 +181,10 @@ studio-nails/
 │           ├── config.ts        # config do tenant: work_days/horários/notification_phone
 │           ├── blocks.ts        # time_blocks
 │           ├── clientAuth.ts    # lookup da cliente por telefone
+│           ├── payments.ts      # webhook Mercado Pago
+│           ├── bot.ts           # /api/bot/* — contrato com o n8n
 │           └── dashboard.ts
-├── n8n/                         # fluxos exportados (bot, lembrete, resumo semanal)
+├── n8n/                         # fluxos híbridos (bot, transmissão) + README; legacy/ = histórico
 ├── docker-compose.yaml         # postgres + n8n + redis + studio-api + studio-frontend
 └── Claude.md                   # este arquivo
 ```
@@ -184,6 +214,11 @@ SITE_BASE_URL=
 UAZAPI_URL=
 UAZAPI_TOKEN=
 UAZAPI_INSTANCE=
+SECRETS_KEY=          # cifra credenciais Mercado Pago dos estúdios
+API_PUBLIC_URL=       # URL pública da API (notification_url do PIX)
+# opcionais: MP_API_URL (testes), MP_PAYER_EMAIL_DOMAIN, DEMO_TENANT_IDS, DISABLE_CRON=1
+
+# n8n (docker-compose): VENHAGENDA_API_URL, BOT_API_KEY, UAZAPI_URL, N8N_BLOCK_ENV_ACCESS_IN_NODE=false
 
 # .env (raiz, docker-compose)
 POSTGRES_USER=
@@ -205,7 +240,8 @@ TIMEZONE=America/Sao_Paulo
 - **Volume baixo por estúdio** (~5-8 clientes/dia) — free tiers / recursos modestos são suficientes.
 - **Sem sábado/domingo por padrão** — mas isso agora é configurável por estúdio (`tenants.work_days`), então não trate como regra fixa no código.
 - `src/lib/supabase.js` está órfão (não é chamado por nada em runtime) — candidato a remoção quando alguém for limpar dependências.
-- `bot_sessions` existe no schema mas o fluxo conversacional real do bot roda hoje via n8n, não via essa tabela diretamente — confirmar antes de assumir que ela está em uso ativo.
+- `bot_sessions` está em uso: guarda intenção/etapa/dados/histórico da conversa (timeout 60 min), lida e escrita só pela API.
+- Testes: `cd server && TEST_DATABASE_URL=postgresql://... npm test` — **apaga o schema do banco apontado**; use um Postgres descartável.
 
 ---
 

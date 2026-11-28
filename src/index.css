@@ -14,6 +14,10 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  /* Cormorant usa algarismos "de texto" por padrão (o 1 parece um I, o 9 desce
+     da linha). Algarismos alinhados em todo o site: datas, horários e preços. */
+  font-variant-numeric: lining-nums;
+  font-feature-settings: "lnum" 1;
 }
 
 #root { min-height: 100vh; }

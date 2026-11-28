@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, ReactNode, CSSProperties } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { api, Appointment, DashStats, TimeBlock, StudioConfig, ServiceRaw } from '../lib/api'
+import { api, Appointment, DashStats, TimeBlock, StudioConfig, ServiceRaw, ConfigUpdate } from '../lib/api'
 import { Icon } from '../components/Icon'
 import { Container, Logo, SheetOverlay } from '../components/Brand'
 import { T, serviceTint, serviceIcon } from '../theme/terra'
@@ -341,7 +341,7 @@ export default function Admin() {
           {sheet==='add'    && <AddSheet onBlock={() => setSheet('block')} onNew={() => setSheet('newappt')} />}
           {sheet==='newappt' && <NewApptSheet slug={slug!} services={services} selectedDate={selectedDate} config={config} onConfirm={async () => { await doFetch(); setSheet(null); flash('Agendamento criado!') }} onClose={() => setSheet(null)} />}
           {sheet==='block'  && <BlockSheet defaultDate={selectedDate} config={config} onConfirm={addBlock} />}
-          {sheet==='config'   && <ConfigSheet config={config} onSave={async (c) => { await api.config.update(c); setConfig(prev => ({ ...prev, ...c })); setSheet(null); flash('Configurações salvas') }} />}
+          {sheet==='config'   && <ConfigSheet config={config} onSave={async (c) => { await api.config.update(c); setConfig(await api.config.get()); setSheet(null); flash('Configurações salvas') }} />}
           {sheet==='menu'     && <MenuSheet onServices={() => { setSheet(null); navigate(`/${slug}/admin/services`) }} onPassword={() => setSheet('password')} onConfig={() => setSheet('config')} onLogout={() => { setSheet(null); logout() }} />}
           {sheet==='password' && <ChangePasswordSheet onDone={() => { setSheet(null); flash('Senha alterada com sucesso') }} />}
         </Overlay>
@@ -393,6 +393,9 @@ function DayTimeline({ appts, blocks, today, selectedDate, nowMin, workStart, wo
               <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                 <Icon name={serviceIcon(a.service_id)} size={14} color={c.ink} sw={1.6} />
                 <span style={{ fontSize: 13.5, fontWeight: 700, color: T.ink, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.client_name.split(' ')[0]}</span>
+                {a.status === 'pending' && (
+                  <span style={{ fontSize: 10.5, fontWeight: 800, color: '#7A4A00', background: '#FCEBC7', borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap' }}>aguardando sinal</span>
+                )}
               </div>
               {height > 40 && <span style={{ fontSize: 11.5, color: c.ink, fontWeight: 600 }}>{a.all_service_names} · {a.start_time.slice(0,5)}–{a.end_time.slice(0,5)}</span>}
             </button>
@@ -497,7 +500,12 @@ function DetailSheet({ appt: a, onCancel, cancelling }: { appt: Appointment; onC
           <div style={{ fontSize: 13, color: T.inkSoft, marginTop: 2 }}>{a.start_time.slice(0,5)} – {a.end_time.slice(0,5)} · {dur(a.service_duration)}</div>
         </div>
       </div>
-      {[['Cliente', a.client_name], ['WhatsApp', phoneMask(a.client_phone)], ['Valor', brl(Number(a.service_price))], ['Via', a.created_via]].map(([k,v], i) => (
+      {[
+        ['Cliente', a.client_name], ['WhatsApp', phoneMask(a.client_phone)],
+        ['Valor', brl(Number(a.total_price ?? a.service_price))],
+        ...(a.deposit_amount ? [['Sinal', `${brl(a.deposit_amount)} · ${a.payment_status === 'approved' ? 'pago ✅' : a.payment_status === 'refund_needed' ? 'pago fora do prazo — devolver' : 'aguardando PIX ⏳'}`]] : []),
+        ['Via', a.created_via === 'bot' ? 'WhatsApp' : a.created_via === 'website' ? 'site' : a.created_via === 'panel' ? 'painel' : a.created_via],
+      ].map(([k,v], i) => (
         <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '11px 0', borderTop: `1px solid ${T.lineSoft}`, borderBottom: i===3 ? `1px solid ${T.lineSoft}` : 'none' }}>
           <span style={{ fontSize: 13.5, color: T.inkSoft }}>{k}</span>
           <span style={{ fontSize: 13.5, fontWeight: 700, color: T.ink }}>{v}</span>
@@ -791,7 +799,7 @@ function getSlug(): string {
   try {
     const token = localStorage.getItem('token') ?? ''
     const payload = JSON.parse(atob(token.split('.')[1]))
-    return payload.studio_slug ?? ''
+    return payload.tenant_slug ?? payload.studio_slug ?? ''
   } catch { return '' }
 }
 
@@ -803,17 +811,58 @@ function phoneMaskInput(v: string): string {
   return `(${d.slice(0,2)}) ${d.slice(2,7)}-${d.slice(7,11)}`
 }
 
-function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Partial<StudioConfig>) => Promise<void> }) {
+function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} style={{
+      width: 50, height: 30, borderRadius: 999, border: 'none', cursor: 'pointer', flexShrink: 0, position: 'relative',
+      background: on ? T.primary : T.line, transition: 'background .2s',
+    }}>
+      <span style={{ position: 'absolute', top: 3, left: on ? 23 : 3, width: 24, height: 24, borderRadius: '50%', background: '#fff', boxShadow: '0 1px 3px rgba(0,0,0,.25)', transition: 'left .2s' }} />
+    </button>
+  )
+}
+
+function ConfigSection({ title, hint, right, children }: { title: string; hint?: string; right?: ReactNode; children?: ReactNode }) {
+  return (
+    <section style={{ borderTop: `1px solid ${T.lineSoft}`, paddingTop: 18, marginTop: 18 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: children ? 14 : 0 }}>
+        <div>
+          <div style={{ fontSize: 15.5, fontWeight: 800, color: T.ink }}>{title}</div>
+          {hint && <p style={{ fontSize: 13, color: T.inkSoft, margin: '3px 0 0', lineHeight: 1.45 }}>{hint}</p>}
+        </div>
+        {right}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: ConfigUpdate) => Promise<void> }) {
+  // work_days é ISO (1=seg … 7=dom), igual ao banco e ao available_slots
   const [days,  setDays]  = useState<number[]>(config.work_days)
   const [start, setStart] = useState(config.work_start)
   const [end,   setEnd]   = useState(config.work_end)
   const [phone, setPhone] = useState(() => {
-    const raw = config.notification_phone ?? ''
+    // Banco guarda 55+DDD+número; a máscara trabalha só com DDD+número
+    const raw = (config.notification_phone ?? '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '')
     return raw ? phoneMaskInput(raw) : ''
   })
+  const [lunchOn, setLunchOn]       = useState(!!config.lunch_start)
+  const [lunchStart, setLunchStart] = useState(config.lunch_start ?? '12:00')
+  const [lunchEnd, setLunchEnd]     = useState(config.lunch_end ?? '13:00')
+  const [reschedule, setReschedule] = useState(!!config.allow_reschedule)
+  const [depositOn, setDepositOn]   = useState((config.deposit_percent ?? 0) > 0)
+  const [depositPct, setDepositPct] = useState(config.deposit_percent || 50)
+  const [timeout, setTimeoutMin]    = useState(config.payment_timeout_min ?? 30)
+  const [mpToken, setMpToken]       = useState('')
+  const [mpSecret, setMpSecret]     = useState('')
+  const [bcOn, setBcOn]             = useState(!!config.broadcast_enabled)
+  const [bcNote, setBcNote]         = useState(config.broadcast_note ?? '')
   const [saving, setSaving] = useState(false)
+  const [error, setError]   = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const times = allTimeSlots(6 * 60, 23 * 60)
+  const mpConnected = !!config.mp_access_token
 
   const slug    = getSlug()
   const bookUrl = `${window.location.origin}/book/${slug}`
@@ -833,29 +882,57 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Par
   }
 
   async function handleSave() {
+    setError(null)
+    if (depositOn && !mpConnected && !mpToken.trim()) {
+      setError('Pra cobrar sinal, cole o Access Token do Mercado Pago.'); return
+    }
     setSaving(true)
-    await onSave({ work_days: days, work_start: start, work_end: end, notification_phone: phone.replace(/\D/g,'') })
-    setSaving(false)
+    try {
+      await onSave({
+        work_days: days, work_start: start, work_end: end,
+        notification_phone: phone.replace(/\D/g, '') ? `55${phone.replace(/\D/g, '')}` : '',
+        lunch_start: lunchOn ? lunchStart : null, lunch_end: lunchOn ? lunchEnd : null,
+        allow_reschedule: reschedule,
+        deposit_percent: depositOn ? depositPct : 0,
+        payment_timeout_min: timeout,
+        ...(mpToken.trim() ? { mp_access_token: mpToken.trim() } : {}),
+        ...(mpSecret.trim() ? { mp_webhook_secret: mpSecret.trim() } : {}),
+        broadcast_enabled: bcOn, broadcast_note: bcNote,
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível salvar.')
+    } finally {
+      setSaving(false)
+    }
   }
+
+  async function disconnectMp() {
+    setSaving(true); setError(null)
+    try { await onSave({ mp_access_token: '', mp_webhook_secret: '', deposit_percent: 0 }) }
+    catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível desconectar.') }
+    finally { setSaving(false) }
+  }
+
+  const hint: CSSProperties = { fontSize: 12.5, color: T.inkSoft, margin: '6px 0 0', lineHeight: 1.45 }
 
   return (
     <SheetShell>
       <div style={{ fontFamily: T.heading, fontWeight: T.headingWeight, fontSize: 23, color: T.ink, marginBottom: 4 }}>Configurações</div>
-      <p style={{ fontSize: 12.5, color: T.inkSoft, marginBottom: 20 }}>Define quando o estúdio aceita agendamentos.</p>
+      <p style={{ fontSize: 12.5, color: T.inkSoft, marginBottom: 20 }}>Horários, avisos e regras de agendamento do estúdio.</p>
 
       <label style={lblS}>Dias de funcionamento</label>
       <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
-        {[1,2,3,4,5,6,0].map(d => {
+        {[1,2,3,4,5,6,7].map(d => {
           const on = days.includes(d)
           return (
-            <button key={d} onClick={() => toggleDay(d)} style={{
+            <button key={d} onClick={() => toggleDay(d)} aria-pressed={on} style={{
               padding: '9px 14px', borderRadius: 999, cursor: 'pointer', fontFamily: T.body,
               fontSize: 13, fontWeight: 700,
               border: `1px solid ${on ? T.primary : T.line}`,
               background: on ? T.primarySoft : T.surface,
               color: on ? T.primary : T.inkSoft,
             }}>
-              {DAY_LABELS[d]}
+              {DAY_LABELS[d % 7]}
             </button>
           )
         })}
@@ -884,11 +961,95 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Par
         onChange={e => setPhone(phoneMaskInput(e.target.value))}
         style={{ ...fldS, marginBottom: 6 }}
       />
-      <p style={{ fontSize: 11.5, color: T.inkSoft, margin: '0 0 22px' }}>
-        Número que recebe avisos de novos agendamentos e cancelamentos.
+      <p style={{ fontSize: 11.5, color: T.inkSoft, margin: '0 0 4px' }}>
+        Recebe os avisos de agendamento, o resumo do dia (com a receita) e o fechamento às 19h.
       </p>
 
-      <button onClick={handleSave} disabled={saving || days.length === 0} style={{ width: '100%', background: T.primary, color: T.primaryInk, border: 'none', borderRadius: T.radius, padding: '15px', fontWeight: 700, fontSize: 15.5, cursor: 'pointer', fontFamily: T.body, opacity: saving || days.length === 0 ? 0.6 : 1 }}>
+      <ConfigSection title="Horário de almoço" hint="Some dos horários livres, no site e no WhatsApp."
+        right={<Switch on={lunchOn} onChange={setLunchOn} label="Bloquear horário de almoço" />}>
+        {lunchOn && (
+          <div style={{ display: 'flex', gap: 10 }}>
+            <div style={{ flex: 1 }}>
+              <label style={lblS}>Das</label>
+              <select value={lunchStart} onChange={e => setLunchStart(e.target.value)} style={fldS}>
+                {times.filter(tm => tm >= start && tm < end).map(tm => <option key={tm} value={tm}>{tm}</option>)}
+              </select>
+            </div>
+            <div style={{ flex: 1 }}>
+              <label style={lblS}>Até</label>
+              <select value={lunchEnd} onChange={e => setLunchEnd(e.target.value)} style={fldS}>
+                {times.filter(tm => tm > lunchStart && tm <= end).map(tm => <option key={tm} value={tm}>{tm}</option>)}
+              </select>
+            </div>
+          </div>
+        )}
+      </ConfigSection>
+
+      <ConfigSection title="Clientes podem remarcar"
+        hint={reschedule ? 'A cliente troca o horário sozinha (site e WhatsApp).' : 'Desligado: ela só pode cancelar e agendar de novo.'}
+        right={<Switch on={reschedule} onChange={setReschedule} label="Permitir remarcação" />} />
+
+      <ConfigSection title="Sinal via PIX" hint="Confirma o horário só depois do pagamento. O dinheiro cai direto na sua conta Mercado Pago."
+        right={<Switch on={depositOn} onChange={setDepositOn} label="Cobrar sinal" />}>
+        {depositOn && (
+          <>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <div style={{ flex: 1 }}>
+                <label style={lblS}>Valor do sinal</label>
+                <select value={depositPct} onChange={e => setDepositPct(Number(e.target.value))} style={fldS}>
+                  {[10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(p => <option key={p} value={p}>{p}% do valor</option>)}
+                </select>
+              </div>
+              <div style={{ flex: 1 }}>
+                <label style={lblS}>Prazo pra pagar</label>
+                <select value={timeout} onChange={e => setTimeoutMin(Number(e.target.value))} style={fldS}>
+                  {[5, 10, 15, 20, 30].map(m => <option key={m} value={m}>{m} minutos</option>)}
+                </select>
+              </div>
+            </div>
+            <p style={hint}>Se não pagar no prazo, o horário é liberado e o bot avisa a cliente.</p>
+
+            <label style={{ ...lblS, marginTop: 16 }}>Access Token do Mercado Pago</label>
+            {mpConnected && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, background: T.surfaceAlt, borderRadius: T.radiusSm, padding: '10px 12px', marginBottom: 8, fontSize: 13.5 }}>
+                <span><Icon name="check" size={15} color={T.sage} sw={2.4} /> Conectado <span style={{ fontFamily: 'monospace' }}>{config.mp_access_token}</span></span>
+                <button type="button" onClick={disconnectMp} disabled={saving} style={{ background: 'none', border: 'none', color: '#8F2A1F', fontWeight: 700, cursor: 'pointer', fontSize: 13, fontFamily: T.body }}>Desconectar</button>
+              </div>
+            )}
+            <input type="password" autoComplete="off" placeholder={mpConnected ? 'Colar novo token (opcional)' : 'APP_USR-…'}
+              value={mpToken} onChange={e => setMpToken(e.target.value)} style={fldS} />
+            <p style={hint}>No Mercado Pago: Seu negócio → Credenciais de produção → Access Token. Fica guardado criptografado.</p>
+
+            {config.mp_webhook_url && (
+              <>
+                <label style={{ ...lblS, marginTop: 16 }}>Assinatura secreta do webhook (opcional)</label>
+                <input type="password" autoComplete="off" placeholder={config.mp_webhook_secret ? `Configurada ${config.mp_webhook_secret}` : 'Cole a assinatura secreta'}
+                  value={mpSecret} onChange={e => setMpSecret(e.target.value)} style={fldS} />
+                <p style={hint}>Em Webhooks, use a URL <span style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{config.mp_webhook_url}</span> com o evento “Pagamentos”.</p>
+              </>
+            )}
+            {config.secrets_enabled === false && (
+              <p style={{ ...hint, color: '#8F2A1F' }}>O servidor ainda não tem SECRETS_KEY: o token não pode ser salvo.</p>
+            )}
+          </>
+        )}
+      </ConfigSection>
+
+      <ConfigSection title="Lista semanal no WhatsApp" hint="Toda segunda às 9h, suas clientes recebem os horários livres da semana."
+        right={<Switch on={bcOn} onChange={setBcOn} label="Enviar lista semanal" />}>
+        {bcOn && (
+          <>
+            <label style={lblS}>Recado da semana (opcional)</label>
+            <textarea value={bcNote} onChange={e => setBcNote(e.target.value.slice(0, 500))} rows={3}
+              placeholder="Ex: Semana de promo no banho de gel ✨" style={{ ...fldS, resize: 'vertical', fontFamily: T.body }} />
+            <p style={hint}>Vai pra quem agendou nos últimos 6 meses. Quem responder SAIR não recebe mais.</p>
+          </>
+        )}
+      </ConfigSection>
+
+      {error && <div role="alert" style={{ marginTop: 18, background: '#FDECEA', color: '#8F2A1F', borderRadius: T.radiusSm, padding: '10px 12px', fontSize: 13.5 }}>{error}</div>}
+
+      <button onClick={handleSave} disabled={saving || days.length === 0} style={{ marginTop: 22, width: '100%', background: T.primary, color: T.primaryInk, border: 'none', borderRadius: T.radius, padding: '15px', fontWeight: 700, fontSize: 15.5, cursor: 'pointer', fontFamily: T.body, opacity: saving || days.length === 0 ? 0.6 : 1 }}>
         {saving ? 'Salvando…' : 'Salvar configurações'}
       </button>
 

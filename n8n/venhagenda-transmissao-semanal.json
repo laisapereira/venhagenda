@@ -1,0 +1,261 @@
+{
+  "name": "venhagenda · transmissão semanal",
+  "nodes": [
+    {
+      "id": "ff5cbd2a-f6d0-4288-b08d-363bcd53a9af",
+      "name": "Sobre",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -320
+      ],
+      "parameters": {
+        "content": "## venhagenda · lista de transmissão (segunda 09:00)\n\nA API monta a mensagem de cada cliente (horários livres da semana + recado da dona) e garante **1 rodada por semana**. O n8n só entrega uma a uma, com intervalo aleatório (anti-bloqueio do WhatsApp).\n\nQuem responde **SAIR** sai da lista (tratado na API).",
+        "width": 500,
+        "height": 260,
+        "color": 4
+      }
+    },
+    {
+      "id": "4e9b102a-f417-42dc-b6cc-163b8faa993c",
+      "name": "Segunda 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5c569eec-f366-4c07-afd7-05d828849f6e",
+      "name": "Testar agora",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "9f893e31-33b6-4f1d-92bf-a93964f55b0c",
+      "name": "Montar lista (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VENHAGENDA_API_URL }}/api/bot/broadcast/weekly",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.BOT_API_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "ef11c539-bba8-483d-b727-8d58eadbb2d2",
+      "name": "Uma mensagem por cliente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        80
+      ],
+      "parameters": {
+        "jsCode": "const items = [];\nfor (const t of $input.first().json.tenants ?? []) {\n  for (const r of t.recipients) items.push({ json: { tenant_id: t.tenant_id, phone: r.phone, text: r.text } });\n}\nreturn items;"
+      }
+    },
+    {
+      "id": "4a44dec7-a80f-4a68-be0a-d715c8d74992",
+      "name": "Uma por vez",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        680,
+        80
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "1abea826-b25a-4f77-a22f-1406f20a38e0",
+      "name": "Enviar (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VENHAGENDA_API_URL }}/api/bot/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.BOT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id, phone: $json.phone, text: $json.text, kind: 'broadcast' }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ba0875c5-e35e-4aa0-b569-0416c307abe8",
+      "name": "Intervalo 8–20s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        160
+      ],
+      "parameters": {
+        "amount": "={{ 8 + Math.floor(Math.random() * 13) }}",
+        "unit": "seconds"
+      },
+      "webhookId": "982044a8-2f71-46b7-bbc6-a0c4ba857e3f"
+    },
+    {
+      "id": "bb4aa16e-aec9-469f-a527-518aa0e54233",
+      "name": "Fim",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        900,
+        -40
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Segunda 09:00": {
+      "main": [
+        [
+          {
+            "node": "Montar lista (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Testar agora": {
+      "main": [
+        [
+          {
+            "node": "Montar lista (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar lista (API)": {
+      "main": [
+        [
+          {
+            "node": "Uma mensagem por cliente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Uma mensagem por cliente": {
+      "main": [
+        [
+          {
+            "node": "Uma por vez",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Uma por vez": {
+      "main": [
+        [
+          {
+            "node": "Fim",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enviar (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar (API)": {
+      "main": [
+        [
+          {
+            "node": "Intervalo 8–20s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intervalo 8–20s": {
+      "main": [
+        [
+          {
+            "node": "Uma por vez",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "all"
+  },
+  "tags": [
+    {
+      "name": "venhagenda"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

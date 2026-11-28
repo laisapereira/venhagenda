@@ -1,0 +1,641 @@
+{
+  "name": "venhagenda · bot WhatsApp (híbrido)",
+  "nodes": [
+    {
+      "id": "57f52c6a-fb77-4f7c-b96b-c9a5deae4934",
+      "name": "Sobre",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -360
+      ],
+      "parameters": {
+        "content": "## venhagenda · bot WhatsApp (híbrido)\n\n**n8n** = canal + IA: recebe a UazAPI, transcreve áudio, LLM interpreta.\n**API** = fonte da verdade: horários, agendamento, sinal PIX, cancelamento, resposta.\n\nO LLM nunca marca horário: devolve só `{action, data}` e a API valida.\n\nVariáveis: `VENHAGENDA_API_URL`, `BOT_API_KEY`, `UAZAPI_URL`.\nCredenciais: **OpenAI** e **UazAPI**.",
+        "width": 520,
+        "height": 300,
+        "color": 4
+      }
+    },
+    {
+      "id": "f3b6f5d5-6027-465d-a15f-8c66d5496928",
+      "name": "Webhook UazAPI",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "venhagenda-bot",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "be576b5b-a59a-4e9f-9d7f-9f2c173e8bf9"
+    },
+    {
+      "id": "f01e06d3-e8bf-43fe-bcb1-b5a4ac2e740e",
+      "name": "Normalizar mensagem",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// Payload do webhook da UazAPI → formato único.\n// ⚠️ Confirme os nomes dos campos com um payload real da sua instância\n// (aba Executions do n8n) antes de ativar em produção.\nconst body = $input.first().json.body ?? {};\nconst msg  = body.message ?? {};\nconst chat = body.chat ?? {};\n\nconst jid   = String(msg.chatid ?? chat.wa_chatid ?? msg.sender ?? '');\nconst phone = jid.replace(/@.*/, '').replace(/\\D/g, '');\nconst type  = String(msg.messageType ?? msg.type ?? chat.wa_lastMessageType ?? '').toLowerCase();\n\nreturn [{ json: {\n  phone,\n  pushName:  chat.wa_contactName ?? msg.senderName ?? '',\n  text:      String(msg.text ?? msg.content?.text ?? msg.content ?? '').trim(),\n  isAudio:   type.includes('audio') || type.includes('ptt'),\n  messageId: msg.messageid ?? msg.id ?? null,\n  instance:  body.instanceName ?? body.instance ?? body.owner ?? '',\n  ignore:    Boolean(msg.fromMe || msg.isGroup || chat.wa_isGroup || jid.endsWith('@g.us') || !phone),\n} }];"
+      }
+    },
+    {
+      "id": "cc59c001-4d5d-4314-aea8-5b684b58746e",
+      "name": "Ignorar?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "1322089c-0cf5-41d0-bc87-837ff5259813",
+              "leftValue": "={{ $json.ignore || (!$json.text && !$json.isAudio) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "edd89a35-b8a6-4d9a-9eca-b168158b3a40",
+      "name": "Fim (ignorada)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        660,
+        -160
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "0aaaf08d-88cc-45ed-997a-f1822bd22b4c",
+      "name": "É áudio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        40
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "95333b70-702a-40cc-ba44-78333177b729",
+              "leftValue": "={{ $json.isAudio }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "05a0cca8-eea3-4c7e-a5b3-0e63fedc3a1d",
+      "name": "Baixar áudio (UazAPI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.UAZAPI_URL }}/message/download",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "uazApiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $json.messageId, return_link: true, generate_mp3: true }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "uazApiApi": {
+          "id": "",
+          "name": "UazAPI account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "42aa42a9-ae03-4886-9aa3-6e4bebbfac87",
+      "name": "Arquivo do áudio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fileURL ?? $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "fac90d57-c2cd-4cd0-98b3-cccb16e71ade",
+      "name": "Transcrever (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            },
+            {
+              "name": "model",
+              "value": "gpt-4o-mini-transcribe"
+            },
+            {
+              "name": "language",
+              "value": "pt"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "",
+          "name": "OpenAI account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "66812b33-dba9-496b-842b-9ec5485f0f31",
+      "name": "Texto do áudio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -120
+      ],
+      "parameters": {
+        "jsCode": "const m = $('Normalizar mensagem').first().json;\nconst text = String($input.first().json.text ?? '').trim() || '[áudio não compreendido]';\nreturn [{ json: { ...m, text } }];"
+      }
+    },
+    {
+      "id": "0fa596e4-7e55-4261-8765-fd9d24f2ee0f",
+      "name": "Áudio falhou",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        60
+      ],
+      "parameters": {
+        "jsCode": "// Download ou transcrição falhou: segue com um marcador e o LLM pede pra escrever\nconst m = $('Normalizar mensagem').first().json;\nreturn [{ json: { ...m, text: '[áudio não compreendido]' } }];"
+      }
+    },
+    {
+      "id": "1bee663f-a11f-4873-94b9-3181dc36e28d",
+      "name": "Contexto (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        40
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VENHAGENDA_API_URL }}/api/bot/context",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.BOT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ instance: $json.instance, phone: $json.phone, push_name: $json.pushName, text: $json.text, message_id: $json.messageId }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      }
+    },
+    {
+      "id": "33a24c7a-9487-4d6c-9fc9-ce65082c4e95",
+      "name": "Seguir conversa?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        40
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "f2972304-f9bb-4b81-8293-29789fac725b",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "675aa8d4-764f-498e-a68d-76144ef320e7",
+      "name": "Fim (duplicada / SAIR / sem estúdio)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "259215cd-91f6-4f64-8f31-5c369876ca2d",
+      "name": "Montar prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        20
+      ],
+      "parameters": {
+        "jsCode": "// Monta o prompt do LLM com o contexto que a API devolveu.\n// O LLM só INTERPRETA a mensagem: devolve ação + dados em JSON.\n// Quem confere horário, marca, cancela e cobra sinal é a API (/api/bot/turn).\nconst ctx = $input.first().json;\nconst t = ctx.tenant;\n\nconst services = ctx.services\n  .map(s => `- ${s.slug ?? s.id}: ${s.name} (${s.duration} min, R$ ${s.price})`).join('\\n');\nconst upcoming = ctx.upcoming.length\n  ? ctx.upcoming.map((a, i) => `${i + 1}. id=${a.id} ${a.services} em ${a.date} às ${a.start_time} (${a.status})`).join('\\n')\n  : '(nenhum)';\n\nconst system = [\n  `Você é a assistente de agenda da ${t.name}, um estúdio de beleza. Fale português do Brasil, simpática e curta, com poucos emojis.`,\n  `Hoje é ${ctx.now.weekday}, ${ctx.now.date}, ${ctx.now.time}. Nome da cliente: ${ctx.client.name || 'não informado'}.`,\n  '',\n  'SERVIÇOS (use o código antes dos dois-pontos em data.service):',\n  services,\n  '',\n  'HORÁRIOS JÁ MARCADOS DA CLIENTE:',\n  upcoming,\n  '',\n  'REGRAS DO ESTÚDIO:',\n  t.allow_reschedule ? '- Remarcação é permitida.' : '- NÃO fazemos remarcação. Se pedirem, use action=reschedule (o sistema explica e oferece cancelar).',\n  t.deposit_percent ? `- Para confirmar é cobrado sinal de ${t.deposit_percent}% via PIX, com prazo de ${t.payment_timeout_min} minutos.` : '- Não cobramos sinal.',\n  '',\n  'ESTADO DA CONVERSA: ' + JSON.stringify({ intent: ctx.session.intent, step: ctx.session.step, data: ctx.session.data }),\n  '',\n  'AÇÕES (escolha UMA):',\n  '- respond: dúvida, saudação ou falta informação. Escreva a resposta em \"response\".',\n  '- check_slots: a cliente quer agendar e você sabe o serviço. NÃO invente horários: o sistema busca. Se ela citou um dia, mande data.date (YYYY-MM-DD).',\n  '- create_appointment: a cliente escolheu uma das opções oferecidas (data.option = número) ou disse dia e hora exatos (data.date + data.start_time HH:MM).',\n  '- get_appointments: quer ver os horários marcados.',\n  '- cancel_appointment: quer cancelar. data.option = número da lista ou data.appointment_id.',\n  '- reschedule: quer remarcar. data.option ou data.appointment_id se souber qual.',\n  '',\n  'REGRAS:',\n  '1. Nunca confirme agendamento, preço ou horário por conta própria: use a ação e o sistema responde.',\n  '2. Datas relativas (\"amanhã\", \"sexta\") → converta para YYYY-MM-DD a partir de hoje.',\n  '3. Se a mensagem for \"[áudio não compreendido]\", use respond pedindo para a cliente escrever.',\n  '4. Se o nome da cliente aparecer, coloque em data.client_name.',\n  '',\n  'Responda SÓ com JSON: {\"action\":\"...\",\"response\":\"...\",\"intent\":\"agendar|cancelar|remarcar|duvida|saudacao\",\"step\":\"INIT|WAITING_SERVICE|WAITING_SLOT|WAITING_NAME|WAITING_CONFIRM|DONE\",\"data\":{\"service\":\"\",\"date\":\"\",\"start_time\":\"\",\"option\":null,\"client_name\":\"\",\"appointment_id\":\"\"}}',\n].join('\\n');\n\nconst history = (ctx.session.history ?? [])\n  .filter(m => m && typeof m.content === 'string' && m.content.trim())\n  .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));\n\nreturn [{ json: {\n  ...ctx,\n  llmBody: { model: 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' },\n             messages: [{ role: 'system', content: system }, ...history] },\n} }];"
+      }
+    },
+    {
+      "id": "a1a00e4b-6d66-4895-9f98-8e5e7fb7d772",
+      "name": "LLM interpreta (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llmBody) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "",
+          "name": "OpenAI account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "id": "199d1e9d-b3d6-4255-9c68-65862c2592e3",
+      "name": "Ler JSON do LLM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        20
+      ],
+      "parameters": {
+        "jsCode": "// Lê o JSON do LLM com tolerância a falhas: na dúvida, vira \"respond\".\nconst ctx = $('Montar prompt').first().json;\nlet llm = { action: 'respond', response: '' };\ntry {\n  const raw = $input.first().json.choices?.[0]?.message?.content ?? '';\n  const parsed = JSON.parse(String(raw).replace(/```(json)?/g, '').trim());\n  if (parsed && typeof parsed === 'object') llm = parsed;\n} catch (e) {\n  llm = { action: 'respond', response: 'Desculpa, não entendi bem 😅 Pode repetir?' };\n}\nreturn [{ json: {\n  tenant_id: ctx.tenant.id,\n  phone: ctx.client.phone,\n  push_name: $('Normalizar mensagem').first().json.pushName,\n  text: ctx.text,   // texto recebido (já transcrito, se era áudio) — devolvido por /api/bot/context\n  llm,\n} }];"
+      }
+    },
+    {
+      "id": "d29cfe97-de49-4fb2-8249-2c9c2d60ca61",
+      "name": "Executar ação (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        20
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VENHAGENDA_API_URL }}/api/bot/turn",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.BOT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "7884f214-374c-4171-a170-fe5c57ee96d8",
+      "name": "Nota API",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2560,
+        -260
+      ],
+      "parameters": {
+        "content": "### A API responde a cliente\n`/api/bot/turn` executa a ação com as regras do estúdio (almoço, bloqueios, sinal PIX, sem remarcação), envia a resposta pela UazAPI e grava tudo em `messages`.",
+        "width": 460,
+        "height": 180,
+        "color": 6
+      }
+    }
+  ],
+  "connections": {
+    "Webhook UazAPI": {
+      "main": [
+        [
+          {
+            "node": "Normalizar mensagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar mensagem": {
+      "main": [
+        [
+          {
+            "node": "Ignorar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ignorar?": {
+      "main": [
+        [
+          {
+            "node": "Fim (ignorada)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "É áudio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É áudio?": {
+      "main": [
+        [
+          {
+            "node": "Baixar áudio (UazAPI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Contexto (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar áudio (UazAPI)": {
+      "main": [
+        [
+          {
+            "node": "Arquivo do áudio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Áudio falhou",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Arquivo do áudio": {
+      "main": [
+        [
+          {
+            "node": "Transcrever (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Áudio falhou",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcrever (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Texto do áudio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Áudio falhou",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texto do áudio": {
+      "main": [
+        [
+          {
+            "node": "Contexto (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Áudio falhou": {
+      "main": [
+        [
+          {
+            "node": "Contexto (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contexto (API)": {
+      "main": [
+        [
+          {
+            "node": "Seguir conversa?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seguir conversa?": {
+      "main": [
+        [
+          {
+            "node": "Montar prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fim (duplicada / SAIR / sem estúdio)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar prompt": {
+      "main": [
+        [
+          {
+            "node": "LLM interpreta (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM interpreta (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Ler JSON do LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler JSON do LLM": {
+      "main": [
+        [
+          {
+            "node": "Executar ação (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveDataErrorExecution": "all"
+  },
+  "tags": [
+    {
+      "name": "venhagenda"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

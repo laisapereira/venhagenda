@@ -19,8 +19,9 @@ export default function Login() {
     try {
       const { token } = await api.auth.login(email, password);
       localStorage.setItem("token", token);
-      const { studio_slug } = JSON.parse(atob(token.split('.')[1]))
-      navigate(`/${studio_slug}/admin`);
+      // Claim é tenant_slug desde a migration 003; studio_slug = tokens antigos
+      const payload = JSON.parse(atob(token.split('.')[1]))
+      navigate(`/${payload.tenant_slug ?? payload.studio_slug}/admin`);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Credenciais incorretas");
     } finally {

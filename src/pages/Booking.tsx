@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { api, Service, StudioConfig } from "../lib/api";
+import { api, Service, StudioConfig, ApptCreated } from "../lib/api";
 import { Icon } from "../components/Icon";
 import { Logo } from "../components/Brand";
 import { T, serviceTint, serviceIcon } from "../theme/terra";
@@ -112,6 +112,7 @@ export default function Booking() {
     work_days: [1, 2, 3, 4, 5],
     work_start: "09:00",
     work_end: "18:00",
+    notification_phone: "",
   });
   const [booking, setBooking] = useState<BookingState>({
     services: [],
@@ -135,6 +136,22 @@ export default function Booking() {
   } | null>(null);
   const [rescheduleId, setRescheduleId] = useState<string | null>(null);
   const [checkingExisting, setCheckingExisting] = useState(false);
+  // Sinal via PIX: agendamento criado como 'pending' até o pagamento cair
+  const [created, setCreated] = useState<ApptCreated | null>(null);
+  const [payState, setPayState] = useState<"pending" | "confirmed" | "expired">("confirmed");
+
+  // Enquanto a cliente paga, consulta o status (quem confirma é o webhook do Mercado Pago)
+  useEffect(() => {
+    if (!created || payState !== "pending") return;
+    const poll = setInterval(async () => {
+      try {
+        const st = await api.appointments.payment(created.id);
+        if (st.appointment_status === "confirmed") setPayState("confirmed");
+        else if (st.appointment_status === "cancelled") setPayState("expired");
+      } catch { /* tenta de novo no próximo ciclo */ }
+    }, 5000);
+    return () => clearInterval(poll);
+  }, [created, payState]);
 
   const set = (patch: Partial<BookingState>) =>
     setBooking((prev) => ({ ...prev, ...patch }));
@@ -209,7 +226,7 @@ export default function Booking() {
     setError(null);
     try {
       const ids = booking.services.map((s) => s.id);
-      await api.appointments.create({
+      const res = await api.appointments.create({
         client_name: booking.name.trim(),
         phone: toRawPhone(booking.phone),
         ...(ids.length === 1 ? { service_id: ids[0] } : { service_ids: ids }),
@@ -220,17 +237,20 @@ export default function Booking() {
         ...(rescheduleId ? { reschedule_id: rescheduleId } : {}),
       });
       setRescheduleId(null);
+      setCreated(res);
+      setPayState(res.status === "pending" && res.payment ? "pending" : "confirmed");
       setStep("success");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "";
       if (
         msg.toLowerCase().includes("ocupado") ||
+        msg.toLowerCase().includes("disponível") ||
         msg.toLowerCase().includes("conflict")
       ) {
         setError("Este horário acabou de ser ocupado. Escolha outro.");
         setStep("time");
       } else {
-        setError("Não foi possível confirmar. Tente novamente.");
+        setError(msg || "Não foi possível confirmar. Tente novamente.");
       }
     } finally {
       setLoading(false);
@@ -260,6 +280,8 @@ export default function Booking() {
   };
 
   async function checkExistingAndProceed() {
+    // Estúdio sem remarcação: segue direto (a cliente cancela pela área dela, se precisar)
+    if (!config.allow_reschedule) { go("confirm"); return; }
     const rawPhone = toRawPhone(booking.phone);
     setCheckingExisting(true);
     try {
@@ -747,7 +769,7 @@ export default function Booking() {
           <Section
             kicker="Passo 2 de 5"
             title="Qual dia?"
-            sub="Segunda a sexta · próximos 30 dias úteis"
+            sub="Os dias em destaque têm horário livre."
           >
             {datesChecking ? (
               <p style={{ fontSize: 14, color: T.inkSoft, marginTop: 20 }}>
@@ -765,65 +787,14 @@ export default function Booking() {
                     contato pelo WhatsApp.
                   </p>
                 ) : (
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(4, 1fr)",
-                      gap: 9,
-                      marginTop: 16,
+                  <MonthCalendar
+                    bookable={displayDates}
+                    selected={booking.date}
+                    onPick={(iso) => {
+                      set({ date: iso, time: "" });
+                      go("time");
                     }}
-                  >
-                    {displayDates.map((iso) => {
-                      const d = bDate(iso);
-                      const on = booking.date === iso;
-                      return (
-                        <button
-                          key={iso}
-                          onClick={() => {
-                            set({ date: iso, time: "" });
-                            go("time");
-                          }}
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            alignItems: "center",
-                            gap: 2,
-                            padding: "12px 4px",
-                            cursor: "pointer",
-                            fontFamily: T.body,
-                            background: on ? T.primary : T.surface,
-                            color: on ? T.primaryInk : T.ink,
-                            border: `1px solid ${on ? T.primary : T.line}`,
-                            borderRadius: T.radiusSm,
-                          }}
-                        >
-                          <span
-                            style={{
-                              fontSize: 10.5,
-                              fontWeight: 700,
-                              textTransform: "uppercase",
-                              opacity: 0.75,
-                            }}
-                          >
-                            {d.dow}
-                          </span>
-                          <span
-                            style={{
-                              fontFamily: T.heading,
-                              fontWeight: T.headingWeight,
-                              fontSize: 22,
-                              lineHeight: 1,
-                            }}
-                          >
-                            {d.day}
-                          </span>
-                          <span style={{ fontSize: 10, opacity: 0.7 }}>
-                            {d.mon}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  />
                 );
               })()
             )}
@@ -1032,7 +1003,16 @@ export default function Booking() {
         )}
 
         {/* STEP: success */}
-        {step === "success" && primaryService && (
+        {step === "success" && primaryService && created && payState !== "confirmed" && (
+          <PixPayment
+            created={created}
+            expired={payState === "expired"}
+            serviceNames={booking.services.map((s) => s.name).join(" + ")}
+            when={booking.date ? `${bDate(booking.date).dow}, ${bDate(booking.date).day} de ${bDate(booking.date).monFull} às ${booking.time}` : ""}
+            onRestart={() => { setCreated(null); setPayState("confirmed"); go("date"); }}
+          />
+        )}
+        {step === "success" && primaryService && payState === "confirmed" && (
           <div style={{ textAlign: "center", paddingTop: 24 }}>
             <div
               style={{
@@ -1432,6 +1412,162 @@ function Section({
         <p style={{ fontSize: 13, color: T.inkSoft, marginTop: 6 }}>{sub}</p>
       )}
       {children}
+    </div>
+  );
+}
+
+/* ── Pagamento do sinal (PIX) ───────────────────────────────────────────── */
+function PixPayment({ created, expired, serviceNames, when, onRestart }: {
+  created: ApptCreated; expired: boolean; serviceNames: string; when: string; onRestart: () => void;
+}) {
+  const pay = created.payment!;
+  const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const left = Math.max(0, new Date(pay.expires_at).getTime() - now);
+  const mm = String(Math.floor(left / 60000)).padStart(2, "0");
+  const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, "0");
+  const money = (n: number) => `R$ ${n.toFixed(2).replace(".", ",")}`;
+
+  async function copy() {
+    if (!pay.pix_code) return;
+    try { await navigator.clipboard.writeText(pay.pix_code); setCopied(true); setTimeout(() => setCopied(false), 2500); } catch { /* sem clipboard */ }
+  }
+
+  if (expired || left === 0) {
+    return (
+      <div style={{ textAlign: "center", paddingTop: 24 }}>
+        <div style={{ fontFamily: T.heading, fontWeight: 700, fontSize: 30, color: T.ink, lineHeight: 1.1 }}>O prazo do PIX terminou</div>
+        <p style={{ fontSize: 15, color: T.inkSoft, marginTop: 10, lineHeight: 1.5 }}>
+          O horário de {when} foi liberado. Se ainda quiser, escolha um novo horário.
+        </p>
+        <button onClick={onRestart} style={{ marginTop: 22, width: "100%", background: T.primary, color: T.primaryInk, border: "none", borderRadius: T.radius, padding: 16, fontSize: 16, fontWeight: 800, cursor: "pointer", fontFamily: T.body }}>
+          Escolher outro horário
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ textAlign: "center", paddingTop: 12 }}>
+      <div role="timer" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: "#FCEBC7", color: "#7A4A00", fontWeight: 800, fontSize: 13, padding: "6px 14px", borderRadius: 999 }}>
+        ⏳ Horário reservado por {mm}:{ss}
+      </div>
+      <div style={{ fontFamily: T.heading, fontWeight: 700, fontSize: 30, color: T.ink, lineHeight: 1.1, marginTop: 14 }}>
+        Falta só o sinal
+      </div>
+      <p style={{ fontSize: 15, color: T.inkSoft, marginTop: 8, lineHeight: 1.5 }}>
+        {serviceNames} · {when}<br />
+        Pague <strong style={{ color: T.ink }}>{money(pay.amount)}</strong> via PIX até as {pay.pay_until} pra confirmar.
+      </p>
+
+      {pay.pix_qr_base64 && (
+        <img src={`data:image/png;base64,${pay.pix_qr_base64}`} alt="QR code do PIX"
+          style={{ width: 220, height: 220, margin: "18px auto 0", display: "block", background: "#fff", borderRadius: 16, padding: 10, border: `1px solid ${T.line}` }} />
+      )}
+
+      {pay.pix_code && (
+        <>
+          <div style={{ marginTop: 16, background: T.surface, border: `1px solid ${T.line}`, borderRadius: T.radiusSm, padding: "10px 12px", fontSize: 12, fontFamily: "monospace", color: T.inkSoft, wordBreak: "break-all", maxHeight: 64, overflow: "hidden", textAlign: "left" }}>
+            {pay.pix_code}
+          </div>
+          <button onClick={copy} style={{ marginTop: 12, width: "100%", background: copied ? T.sage : T.primary, color: "#fff", border: "none", borderRadius: T.radius, padding: 16, fontSize: 16, fontWeight: 800, cursor: "pointer", fontFamily: T.body }}>
+            {copied ? "Código copiado ✓" : "Copiar código PIX"}
+          </button>
+        </>
+      )}
+      <p style={{ fontSize: 13.5, color: T.inkSoft, marginTop: 14, lineHeight: 1.5 }}>
+        Assim que o pagamento cair, esta tela confirma sozinha e você recebe a confirmação no WhatsApp. ✅
+      </p>
+    </div>
+  );
+}
+
+/* ── Calendário do mês (semana começa na segunda) ───────────────────────── */
+const MONTHS_PT = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const WEEK_PT = ["S", "T", "Q", "Q", "S", "S", "D"];
+const WEEK_PT_FULL = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
+
+function isoOf(y: number, m: number, d: number) {
+  return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+function MonthCalendar({ bookable, selected, onPick }: {
+  bookable: string[]; selected: string; onPick: (iso: string) => void;
+}) {
+  const free = useMemo(() => new Set(bookable), [bookable]);
+  const now = new Date();
+  const todayIso = isoOf(now.getFullYear(), now.getMonth(), now.getDate());
+  const first = bookable[0] ?? todayIso;
+  const last = bookable[bookable.length - 1] ?? todayIso;
+  const minMonth = Number(todayIso.slice(0, 4)) * 12 + Number(todayIso.slice(5, 7)) - 1;
+  const maxMonth = Number(last.slice(0, 4)) * 12 + Number(last.slice(5, 7)) - 1;
+  const [month, setMonth] = useState(() => Number(first.slice(0, 4)) * 12 + Number(first.slice(5, 7)) - 1);
+
+  const y = Math.floor(month / 12), m = month % 12;
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  const lead = (new Date(y, m, 1).getDay() + 6) % 7; // segunda = 0
+  const cells: (number | null)[] = [...Array(lead).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)];
+  while (cells.length % 7) cells.push(null);
+
+  // Próximo mês com dia livre: seta em destaque (no fim do mês quase tudo já passou)
+  const nextHasFree = bookable.some((d) => Number(d.slice(0, 4)) * 12 + Number(d.slice(5, 7)) - 1 > month);
+  const navBtn = (disabled: boolean, accent = false): React.CSSProperties => ({
+    width: 40, height: 40, borderRadius: 999,
+    border: `1px solid ${accent ? T.primary : T.line}`, background: accent ? T.primary : T.surface,
+    display: "flex", alignItems: "center", justifyContent: "center",
+    cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.35 : 1,
+  });
+
+  return (
+    <div style={{ marginTop: 16, background: T.surface, border: `1px solid ${T.lineSoft}`, borderRadius: T.radius, padding: "16px 12px 14px" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 4px 12px" }}>
+        <button type="button" aria-label="Mês anterior" disabled={month <= minMonth} onClick={() => setMonth(month - 1)} style={navBtn(month <= minMonth)}>
+          <Icon name="chevronLeft" size={18} color={T.ink} />
+        </button>
+        <div aria-live="polite" style={{ fontSize: 16.5, fontWeight: 800, color: T.ink }}>
+          {MONTHS_PT[m]} <span style={{ color: T.inkSoft, fontWeight: 600 }}>{y}</span>
+        </div>
+        <button type="button" aria-label="Próximo mês" disabled={month >= maxMonth} onClick={() => setMonth(month + 1)} style={navBtn(month >= maxMonth, nextHasFree)}>
+          <Icon name="chevronRight" size={18} color={nextHasFree ? T.primaryInk : T.ink} />
+        </button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 }}>
+        {WEEK_PT.map((w, i) => (
+          <div key={i} aria-hidden="true" style={{ textAlign: "center", fontSize: 12, fontWeight: 800, color: T.inkSoft, padding: "4px 0 8px" }}>{w}</div>
+        ))}
+        {cells.map((d, i) => {
+          if (d === null) return <div key={i} />;
+          const iso = isoOf(y, m, d);
+          const ok = free.has(iso);
+          const on = selected === iso;
+          const isToday = iso === todayIso;
+          return (
+            <button
+              key={i}
+              type="button"
+              disabled={!ok}
+              onClick={() => onPick(iso)}
+              aria-label={`${d} de ${MONTHS_PT[m].toLowerCase()}, ${WEEK_PT_FULL[i % 7]}${ok ? "" : ", sem horário"}`}
+              aria-pressed={on}
+              style={{
+                aspectRatio: "1 / 1", minHeight: 40, width: "100%",
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2,
+                borderRadius: 12, fontFamily: T.body, fontVariantNumeric: "tabular-nums",
+                fontSize: 15.5, fontWeight: ok ? 800 : 500,
+                cursor: ok ? "pointer" : "default",
+                border: on ? `1.5px solid ${T.primary}` : ok ? `1.5px solid ${T.primarySoft}` : "1.5px solid transparent",
+                background: on ? T.primary : ok ? T.primarySoft : "transparent",
+                color: on ? T.primaryInk : ok ? T.primaryText : "#B9A79B",
+              }}
+            >
+              {d}
+              <span aria-hidden="true" style={{ width: 4, height: 4, borderRadius: 999, background: isToday ? (on ? T.primaryInk : T.primary) : "transparent" }} />
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

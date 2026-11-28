@@ -82,8 +82,11 @@ export const api = {
       req<{ appointments: Array<{ id: string; date: string; start_time: string; end_time: string; service_name: string; all_service_names: string }> }>(
         'GET', `/appointments/client?phone=${encodeURIComponent(phone)}&studio=${encodeURIComponent(studio)}&status=active`, undefined, false
       ).then(r => r.appointments),
+    // Envia o JWT se houver: com created_via 'panel' a API exige a dona logada
     create: (data: CreateAppt) =>
-      req<ApptCreated>('POST', '/appointments', data, false),
+      req<ApptCreated>('POST', '/appointments', data),
+    payment: (id: string) =>
+      req<PaymentStatus>('GET', `/appointments/${id}/payment`, undefined, false),
     cancel: (id: string, reason?: string) =>
       req<{ id: string; status: string }>('PATCH', `/appointments/${id}/cancel`, { reason }),
     clientCancel: (id: string, phone: string) =>
@@ -102,7 +105,7 @@ export const api = {
       studio
         ? req<StudioConfig>('GET', `/config?studio=${studio}`, undefined, false)
         : req<StudioConfig>('GET', '/config/me'),
-    update: (data: Partial<StudioConfig>) => req<void>('PATCH', '/config', data),
+    update: (data: ConfigUpdate) => req<void>('PATCH', '/config', data),
   },
   client: {
     lookup: (phone: string) =>
@@ -192,6 +195,8 @@ export interface Appointment {
   total_duration?: number
   notes?: string
   created_via: string
+  deposit_amount?: number
+  payment_status?: string | null
 }
 
 export interface CreateAppt {
@@ -211,11 +216,33 @@ export interface CreateAppt {
 
 export interface ApptCreated {
   id: string
-  status: string
+  status: 'pending' | 'confirmed'
   service: string
   date: string
   start_time: string
   end_time: string
+  total_price?: number
+  deposit_amount?: number
+  payment?: PixInfo | null
+}
+
+export interface PixInfo {
+  amount: number
+  pix_code: string | null
+  pix_qr_base64: string | null
+  ticket_url: string | null
+  expires_at: string
+  pay_until: string
+}
+
+export interface PaymentStatus {
+  appointment_status: string
+  payment_status: string | null
+  amount: number | null
+  pix_code: string | null
+  pix_qr_base64: string | null
+  ticket_url: string | null
+  expires_at: string | null
 }
 
 export interface DashStats {
@@ -230,10 +257,28 @@ export interface DashStats {
 export interface StudioConfig {
   studio_name:        string
   studio_slug:        string
-  work_days:          number[]
+  work_days:          number[]          // ISO: 1=seg … 7=dom
   work_start:         string
   work_end:           string
   notification_phone: string
+  lunch_start?:       string | null
+  lunch_end?:         string | null
+  allow_reschedule?:  boolean
+  deposit_percent?:   number            // 0 = sem sinal
+  payment_timeout_min?: number
+  // só em /config/me (painel)
+  mp_access_token?:   string | null     // mascarado: "••••1234"
+  mp_webhook_secret?: string | null
+  mp_webhook_url?:    string | null
+  secrets_enabled?:   boolean
+  broadcast_enabled?: boolean
+  broadcast_note?:    string
+}
+
+/** PATCH /config: credenciais vão em texto (a API cifra); '' desconecta. */
+export type ConfigUpdate = Partial<Omit<StudioConfig, 'mp_access_token' | 'mp_webhook_secret'>> & {
+  mp_access_token?: string
+  mp_webhook_secret?: string
 }
 
 export interface TimeBlock {
@@ -270,4 +315,8 @@ export interface ClientAppointment {
   studio_name:      string
   studio_slug:      string
   all_services:     ClientApptService[]
+  allow_reschedule?: boolean
+  deposit_amount?:  number
+  payment_status?:  string | null
+  pix_code?:        string | null
 }
