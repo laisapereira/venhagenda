@@ -58,6 +58,8 @@ flowchart LR
 
 **Instância própria (premium):** o estúdio sai direto de `tenants.whatsapp_instance`.
 
+**Chamar a dona:** se a cliente pede pra falar com uma pessoa, ou pergunta algo que o bot não resolve, o LLM devolve `handoff`. A API avisa a dona com um link pra responder direto e silencia o bot **só naquela conversa** por 12 h.
+
 ## Testar sem WhatsApp
 
 ```bash

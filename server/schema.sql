@@ -1,7 +1,7 @@
 -- venhagenda — Schema PostgreSQL (instalações novas)
 -- Execute: psql "postgresql://user:pass@localhost:5434/evolution" -f server/schema.sql
 -- Em produção: montado em /docker-entrypoint-initdb.d/ para rodar automaticamente
--- Bancos existentes: usar server/migrations/ (001..006), nunca este arquivo.
+-- Bancos existentes: usar server/migrations/ (001..007), nunca este arquivo.
 --
 -- Nomenclatura B2B2C:
 --   tenants   = o B  (a empreendedora/estúdio, dona da agenda)
@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS bot_sessions (
   step       VARCHAR(30)  NOT NULL DEFAULT 'INIT',
   data       JSONB        NOT NULL DEFAULT '{}',
   history    JSONB        NOT NULL DEFAULT '[]',
+  paused_until TIMESTAMPTZ,                -- bot em silêncio nesta conversa (dona assumiu)
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   PRIMARY KEY (tenant_id, phone)
@@ -189,6 +190,17 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments (provider, external_id) WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_payments_pending ON payments (expires_at) WHERE status = 'pending';
+
+-- ── handoffs (perguntas que o bot passou pra dona responder) ──
+CREATE TABLE IF NOT EXISTS handoffs (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id   INT  NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  phone       TEXT NOT NULL,
+  client_name TEXT,
+  question    TEXT NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_handoffs_tenant_created ON handoffs (tenant_id, created_at);
 
 -- ── broadcast_runs (transmissão semanal: 1 envio por tenant/semana) ──
 CREATE TABLE IF NOT EXISTS broadcast_runs (
@@ -306,12 +318,14 @@ ALTER TABLE appointments  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE time_blocks   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE messages      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE payments      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE handoffs      ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY rls_users         ON users         USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_services      ON services      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_appointments  ON appointments  USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_time_blocks   ON time_blocks   USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_payments      ON payments      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
+CREATE POLICY rls_handoffs      ON handoffs      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_messages      ON messages      USING (current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)='' OR tenant_id=current_setting('app.tenant_id',TRUE)::INT);
 CREATE POLICY rls_customers     ON customers     USING (
   current_setting('app.tenant_id',TRUE) IS NULL OR current_setting('app.tenant_id',TRUE)=''

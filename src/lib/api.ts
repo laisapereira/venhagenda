@@ -273,6 +273,8 @@ export interface StudioConfig {
   secrets_enabled?:   boolean
   broadcast_enabled?: boolean
   broadcast_note?:    string
+  bot_whatsapp_link?: string | null     // wa.me do número do bot com #slug
+  bot_greeting?:      string | null     // sugestão de saudação automática
 }
 
 /** PATCH /config: credenciais vão em texto (a API cifra); '' desconecta. */

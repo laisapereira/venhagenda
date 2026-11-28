@@ -5,7 +5,7 @@ import {
   addDays, cancelByClient, createBooking, depositActive, getTenantSettings,
   normalizeBRPhone, timeBRT, todayBRT, type TenantSettings,
 } from '../lib/booking.js'
-import { depositRequestText, formatDate, formatPrice, sendText } from '../lib/whatsapp.js'
+import { depositRequestText, formatDate, formatPhone, formatPrice, sendText } from '../lib/whatsapp.js'
 
 // Fronteira do híbrido: o n8n cuida do canal e da IA (webhook UazAPI, áudio →
 // texto, LLM que interpreta a mensagem) e chama SÓ estas rotas. Banco, regras
@@ -16,6 +16,7 @@ export const botRouter = Router()
 botRouter.use(botAuth)
 
 const SESSION_TIMEOUT_MIN = 60
+const HANDOFF_PAUSE_HOURS = 12   // silêncio do bot na conversa que a dona assumiu
 const HISTORY_MAX = 20
 const SITE = process.env.SITE_BASE_URL
 const WEEKDAYS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado']
@@ -160,11 +161,25 @@ botRouter.post('/context', async (req, res) => {
       res.json({ status: 'opt_out' }); return
     }
 
+    const { rows: cust } = await pool.query('SELECT name FROM customers WHERE phone = $1', [phone])
+    const clientName = cust[0]?.name ?? push_name ?? ''
+
+    // Dona assumiu esta conversa: o bot fica quieto e só repassa a mensagem pra ela
+    const { rows: paused } = await pool.query(
+      `SELECT 1 FROM bot_sessions WHERE tenant_id = $1 AND phone = $2 AND paused_until > NOW()`, [tenantId, phone])
+    if (paused[0]) {
+      if (settings.notifPhone) {
+        await sendText(settings.notifPhone,
+          `💬 *${clientName || formatPhone(phone)}* mandou mais uma mensagem:\n\n“${text}”\n\nResponder: https://wa.me/${phone}`,
+          { tenantId, kind: 'notification', instance: settings.instance }).catch(() => {})
+      }
+      res.json({ status: 'paused' }); return
+    }
+
     const session = await loadSession(tenantId, phone)
     session.history.push({ role: 'user', content: text })
     await saveSession(tenantId, phone, push_name, session)
 
-    const { rows: cust } = await pool.query('SELECT name FROM customers WHERE phone = $1', [phone])
     const today = todayBRT()
     res.json({
       status: 'ok',
@@ -176,7 +191,7 @@ botRouter.post('/context', async (req, res) => {
         payment_timeout_min: settings.paymentTimeoutMin,
       },
       now: { date: today, weekday: WEEKDAYS[new Date(`${today}T12:00:00`).getDay()], time: timeBRT() },
-      client: { phone, name: cust[0]?.name ?? push_name ?? '' },
+      client: { phone, name: clientName },
       services: await activeServices(tenantId),
       upcoming: await upcomingFor(tenantId, phone),
       session: { intent: session.intent, step: session.step, data: session.data, history: session.history.slice(-8) },
@@ -215,6 +230,11 @@ botRouter.post('/turn', async (req, res) => {
     if (result.reset) { session.data = {}; session.intent = 'none'; session.step = 'DONE' }
     session.history.push({ role: 'assistant', content: result.reply })
     await saveSession(tenantId, phone, pushName, session)
+    if (result.pause) {
+      await pool.query(
+        `UPDATE bot_sessions SET paused_until = NOW() + make_interval(hours => $3) WHERE tenant_id = $1 AND phone = $2`,
+        [tenantId, phone, HANDOFF_PAUSE_HOURS])
+    }
 
     await sendText(phone, result.reply, { tenantId, kind: 'bot', instance: settings.instance })
       .catch(err => console.error('[bot/turn] envio falhou:', err))
@@ -225,11 +245,21 @@ botRouter.post('/turn', async (req, res) => {
   }
 })
 
-interface ActionResult { action: string; reply: string; step?: string; reset?: boolean }
+interface ActionResult { action: string; reply: string; step?: string; reset?: boolean; pause?: boolean }
+
+// Pedido explícito de falar com gente: vale mesmo se o LLM escolher outra ação.
+// "falar com a dona / atendente / alguém" ou "falar com a Michelle" (1º nome do estúdio).
+function wantsHuman(text: string, studioName: string): boolean {
+  const t = norm(text)
+  if (/\batendente\b|\b(falar|conversar)\b.{0,12}\bcom\b.{0,6}\b(a dona|o dono|alguem|uma pessoa|um humano|humano|a profissional|voces)\b/.test(t)) return true
+  const first = norm(studioName).split(/\s+/)[0]
+  return first.length >= 3 && !['studio', 'estudio', 'espaco', 'salao', 'clinica'].includes(first)
+    && new RegExp(`\\b(falar|conversar)\\b.{0,8}\\bcom\\b\\s*(a|o)?\\s*${first}\\b`).test(t)
+}
 
 async function runAction(t: TenantSettings, phone: string, pushName: string, text: string, llm: Llm, s: Session): Promise<ActionResult> {
   const services = await activeServices(t.id)
-  const action = llm.action ?? 'respond'
+  const action = wantsHuman(text, t.name) ? 'handoff' : (llm.action ?? 'respond')
   const pickNumber = () => {
     const n = Number(s.data.option ?? (/^\s*\d{1,2}\s*$/.test(text) ? text : NaN))
     return Number.isInteger(n) && n > 0 ? n : null
@@ -360,6 +390,24 @@ async function runAction(t: TenantSettings, phone: string, pushName: string, tex
         s.data.service_ids = rows[0]?.ids ?? []
       }
       return offerSlots('Bora remarcar! ')
+    }
+
+    case 'handoff': {
+      // Pergunta que o bot não resolve, ou a cliente quer falar com a dona
+      const question = String(s.data.question ?? '').trim() || text || '(sem texto)'
+      const { rows: c } = await pool.query('SELECT name FROM customers WHERE phone = $1', [phone])
+      const name = c[0]?.name || pushName || ''
+      await pool.query(
+        `INSERT INTO handoffs (tenant_id, phone, client_name, question) VALUES ($1, $2, $3, $4)`,
+        [t.id, phone, name || null, question.slice(0, 1000)])
+      if (t.notifPhone) {
+        await sendText(t.notifPhone,
+          `💬 *Pergunta de cliente pra você*\n👤 ${name || 'Cliente'}\n📱 ${formatPhone(phone)}\n\n“${question}”\n\nResponder direto pra ela: https://wa.me/${phone}\n\n_O assistente fica quieto com ela pelas próximas ${HANDOFF_PAUSE_HOURS}h._`,
+          { tenantId: t.id, kind: 'notification', instance: t.instance }).catch(err => console.error('[bot/handoff] aviso falhou:', err))
+      }
+      const owner = t.notifPhone ? ` Ela te chama pelo WhatsApp dela, ${formatPhone(t.notifPhone)}.` : ''
+      return { action: 'handoff', reset: true, pause: true,
+        reply: `Vou chamar a ${t.name} pra te responder, tá? 💅${owner}` }
     }
 
     default: {

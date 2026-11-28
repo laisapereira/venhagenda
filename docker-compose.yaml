@@ -81,6 +81,8 @@ services:
       - SECRETS_KEY=${SECRETS_KEY}
       # URL pública da API (o Mercado Pago chama o webhook de pagamento aqui)
       - API_PUBLIC_URL=${API_PUBLIC_URL}
+      # Número do bot (55+DDD+número): o painel monta o link wa.me com o #slug do estúdio
+      - BOT_WHATSAPP_NUMBER=${BOT_WHATSAPP_NUMBER}
     depends_on:
       postgres:
         condition: service_healthy

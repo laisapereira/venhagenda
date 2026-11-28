@@ -86,6 +86,7 @@ before(async () => {
     DATABASE_URL: DB, JWT_SECRET: 'test-secret', BOT_API_KEY: BOT_KEY, SECRETS_KEY: 'test-secrets-key',
     UAZAPI_URL: fakeUrl, UAZAPI_TOKEN: 't', UAZAPI_INSTANCE: 'central', MP_API_URL: fakeUrl,
     SITE_BASE_URL: 'https://venhagenda.test', API_PUBLIC_URL: 'https://api.venhagenda.test',
+    BOT_WHATSAPP_NUMBER: '5571900001111',
   })
 
   pool = (await import('../src/db.js')).pool
@@ -330,6 +331,43 @@ test('transmissão: horários livres + recado, 1x por semana, respeita SAIR', as
   assert.equal(blocked.body.reason, 'opt_out')
 })
 
+// ── 6b. Chamar a dona (handoff) ───────────────────────────────────────────────
+test('bot: "falar com alguém" chama a dona e o bot fica quieto SÓ com essa cliente', async () => {
+  const ju = '5571999990040', outra = '5571999990041'
+  await bot('/context', { instance: 'central', phone: ju, push_name: 'Juju', text: `oi #${SLUG}`, message_id: 'h-1' })
+
+  sent.length = 0
+  // O LLM errou a ação ("respond"), mas o pedido explícito vence
+  const r = await bot('/turn', { tenant_id: tenantId, phone: ju, push_name: 'Juju', text: 'posso falar com alguém?', llm: { action: 'respond', response: 'Claro!' } })
+  assert.equal(r.body.action, 'handoff')
+  assert.match(r.body.reply, /Vou chamar a Studio Teste/)
+  const toOwner = sent.find(m => m.number === OWNER)
+  assert.ok(toOwner?.text.includes('Pergunta de cliente'), toOwner?.text)
+  assert.ok(toOwner?.text.includes('https://wa.me/5571999990040'), 'link pra dona responder direto')
+
+  // Mensagem seguinte da mesma cliente: bot quieto, repassa pra dona
+  sent.length = 0
+  const again = await bot('/context', { instance: 'central', phone: ju, push_name: 'Juju', text: 'é sobre um desenho de unha', message_id: 'h-2' })
+  assert.equal(again.body.status, 'paused')
+  assert.ok(!sent.some(m => m.number === ju), 'bot não responde a cliente pausada')
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('desenho de unha')), 'dona recebe o complemento')
+
+  // Outra cliente continua sendo atendida pelo bot
+  const other = await bot('/context', { instance: 'central', phone: outra, push_name: 'Lu', text: `oi #${SLUG}`, message_id: 'h-3' })
+  assert.equal(other.body.status, 'ok')
+
+  // Handoff escolhido pelo LLM, com resumo da pergunta
+  const r2 = await bot('/turn', { tenant_id: tenantId, phone: outra, push_name: 'Lu', text: 'vocês fazem desconto pra noiva?',
+    llm: { action: 'handoff', data: { question: 'Desconto pra noiva' } } })
+  assert.equal(r2.body.action, 'handoff')
+  const n = (await pool.query('SELECT count(*)::INT n FROM handoffs WHERE tenant_id = $1', [tenantId])).rows[0].n
+  assert.equal(n, 2)
+
+  // Painel mostra o link do WhatsApp do bot com o #slug
+  const me = await http('GET', '/api/config/me', undefined, admin())
+  assert.match(me.body.bot_whatsapp_link, /^https:\/\/wa\.me\/5571900001111\?text=.*%23studio-teste$/)
+})
+
 // ── 7. Lembrete 1 dia antes + resumo diário com receita ───────────────────────
 test('lembrete sai 1 dia antes dizendo "amanhã"', async () => {
   const r = await http('POST', '/api/appointments', {
@@ -365,4 +403,5 @@ test('resumo da manhã e fechamento trazem clientes e receita', async () => {
   const closing = sent.find(m => m.number === OWNER)
   assert.ok(closing?.text.includes('Receita do dia: *R$ 80,00*'), closing?.text)
   assert.ok(closing?.text.includes('Amanhã: 1 cliente'), closing?.text)
+  assert.ok(closing?.text.includes('Perguntas de clientes hoje: 2 (Juju, Lu)'), closing?.text)
 })

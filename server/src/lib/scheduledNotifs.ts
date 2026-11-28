@@ -133,12 +133,19 @@ async function sendClosing() {
       const appts = (await dayAppts(tenant.id, today)).filter(a => a.status !== 'pending')
       const tomorrow = (await dayAppts(tenant.id, addDays(today, 1))).filter(a => a.status !== 'pending')
       const r = revenue(appts)
+      const { rows: asks } = await pool.query(
+        `SELECT COALESCE(client_name, phone) AS who FROM handoffs
+         WHERE tenant_id = $1 AND (created_at AT TIME ZONE '${TZ}')::DATE = $2::DATE ORDER BY created_at`,
+        [tenant.id, today])
+      const questions = asks.length
+        ? `\n\n💬 Perguntas de clientes hoje: ${asks.length} (${[...new Set(asks.map(a => String(a.who).split(' ')[0]))].join(', ')}). Confira se respondeu todas.`
+        : ''
       const next = tomorrow.length
         ? `\n\n📅 Amanhã: ${tomorrow.length} cliente${tomorrow.length > 1 ? 's' : ''}, a primeira às ${tomorrow[0].start_time.slice(0,5)}`
         : '\n\n📅 Amanhã: nenhum agendamento ainda'
       const msg = appts.length
-        ? `🌙 *Fechamento de hoje, ${tenant.name}*\n\n👥 ${appts.length} cliente${appts.length > 1 ? 's' : ''} atendida${appts.length > 1 ? 's' : ''}\n💰 Receita do dia: *${formatPrice(r.expected)}*${r.deposits ? `\n✅ Já recebido em sinais: ${formatPrice(r.deposits)}\n💵 A receber no local: ${formatPrice(r.expected - r.deposits)}` : ''}${next}${adminLink(tenant.slug)}`
-        : `🌙 *${tenant.name}* — hoje não teve atendimento.${next}${adminLink(tenant.slug)}`
+        ? `🌙 *Fechamento de hoje, ${tenant.name}*\n\n👥 ${appts.length} cliente${appts.length > 1 ? 's' : ''} atendida${appts.length > 1 ? 's' : ''}\n💰 Receita do dia: *${formatPrice(r.expected)}*${r.deposits ? `\n✅ Já recebido em sinais: ${formatPrice(r.deposits)}\n💵 A receber no local: ${formatPrice(r.expected - r.deposits)}` : ''}${next}${questions}${adminLink(tenant.slug)}`
+        : `🌙 *${tenant.name}* — hoje não teve atendimento.${next}${questions}${adminLink(tenant.slug)}`
       await sendText(tenant.phone, msg, summaryMeta(tenant))
     } catch (err) {
       console.error(`[scheduledNotifs] 19:00 error — ${tenant.slug}:`, err)

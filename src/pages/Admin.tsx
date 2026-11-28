@@ -1072,7 +1072,40 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
           {copied ? 'Link copiado!' : 'Compartilhar agenda'}
         </button>
       </div>
+
+      {config.bot_whatsapp_link && config.bot_greeting && (
+        <div style={{ marginTop: 12, background: T.sageSoft, borderRadius: T.radiusSm, padding: '14px 16px' }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: T.green, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 6 }}>
+            Assistente no WhatsApp
+          </div>
+          <p style={{ fontSize: 13, color: T.ink, margin: '0 0 10px', lineHeight: 1.5 }}>
+            Cole esta mensagem como <strong>saudação automática</strong> do seu WhatsApp Business (Ferramentas comerciais → Mensagem de saudação) e no Instagram. Suas clientes caem direto na assistente, já no seu estúdio.
+          </p>
+          <div style={{ fontSize: 12.5, color: T.inkSoft, background: T.surface, borderRadius: 10, padding: '10px 12px', wordBreak: 'break-word', marginBottom: 10 }}>
+            {config.bot_greeting}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <CopyButton text={config.bot_greeting} label="Copiar saudação" />
+            <CopyButton text={config.bot_whatsapp_link} label="Copiar só o link" />
+          </div>
+        </div>
+      )}
     </SheetShell>
+  )
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [done, setDone] = useState(false)
+  return (
+    <button type="button" onClick={async () => {
+      try { await navigator.clipboard.writeText(text); setDone(true); setTimeout(() => setDone(false), 2000) } catch { /* sem clipboard */ }
+    }} style={{
+      flex: 1, background: done ? T.green : T.surface, color: done ? '#fff' : T.green,
+      border: `1.5px solid ${T.green}`, borderRadius: T.radiusSm, padding: '10px', fontWeight: 700, fontSize: 13.5,
+      cursor: 'pointer', fontFamily: T.body,
+    }}>
+      {done ? 'Copiado ✓' : label}
+    </button>
   )
 }
 
