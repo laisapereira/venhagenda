@@ -2,7 +2,7 @@
   "name": "venhagenda · bot WhatsApp (híbrido)",
   "nodes": [
     {
-      "id": "57f52c6a-fb77-4f7c-b96b-c9a5deae4934",
+      "id": "8bbb6bed-7a30-49ee-989b-5b177c38f18d",
       "name": "Sobre",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -18,7 +18,7 @@
       }
     },
     {
-      "id": "f3b6f5d5-6027-465d-a15f-8c66d5496928",
+      "id": "36cd5775-3164-4364-8035-d61469da141b",
       "name": "Webhook UazAPI",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
@@ -28,14 +28,14 @@
       ],
       "parameters": {
         "httpMethod": "POST",
-        "path": "venhagenda-bot",
+        "path": "uazapi-webhook",
         "responseMode": "onReceived",
         "options": {}
       },
-      "webhookId": "be576b5b-a59a-4e9f-9d7f-9f2c173e8bf9"
+      "webhookId": "154bb9ce-d567-4fa0-ba74-68a1e7a9bc2a"
     },
     {
-      "id": "f01e06d3-e8bf-43fe-bcb1-b5a4ac2e740e",
+      "id": "0e00927a-e9ac-4057-90bb-05d528c996de",
       "name": "Normalizar mensagem",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -48,7 +48,7 @@
       }
     },
     {
-      "id": "cc59c001-4d5d-4314-aea8-5b684b58746e",
+      "id": "5afe0a04-09c8-41bc-847b-fe7989811223",
       "name": "Ignorar?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -66,7 +66,7 @@
           },
           "conditions": [
             {
-              "id": "1322089c-0cf5-41d0-bc87-837ff5259813",
+              "id": "8a074dc5-3e8c-41b4-b40b-b084349d3115",
               "leftValue": "={{ $json.ignore || (!$json.text && !$json.isAudio) }}",
               "rightValue": true,
               "operator": {
@@ -82,7 +82,7 @@
       }
     },
     {
-      "id": "edd89a35-b8a6-4d9a-9eca-b168158b3a40",
+      "id": "d1983d41-d5b0-46ef-8271-e8caec271a21",
       "name": "Fim (ignorada)",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
@@ -93,7 +93,7 @@
       "parameters": {}
     },
     {
-      "id": "0aaaf08d-88cc-45ed-997a-f1822bd22b4c",
+      "id": "e12cbd0a-d34d-43fb-b7d1-fdc38e415171",
       "name": "É áudio?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -111,7 +111,7 @@
           },
           "conditions": [
             {
-              "id": "95333b70-702a-40cc-ba44-78333177b729",
+              "id": "e50cae12-5448-4483-8089-5cd44e10ec15",
               "leftValue": "={{ $json.isAudio }}",
               "rightValue": true,
               "operator": {
@@ -127,7 +127,7 @@
       }
     },
     {
-      "id": "05a0cca8-eea3-4c7e-a5b3-0e63fedc3a1d",
+      "id": "bc43340c-4c50-408d-8b1a-eb1b79342f13",
       "name": "Baixar áudio (UazAPI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -149,14 +149,14 @@
       },
       "credentials": {
         "uazApiApi": {
-          "id": "",
+          "id": "aOPxglsWYMStTIaE",
           "name": "UazAPI account"
         }
       },
       "onError": "continueErrorOutput"
     },
     {
-      "id": "42aa42a9-ae03-4886-9aa3-6e4bebbfac87",
+      "id": "3102bb58-e675-4129-bfd8-30327edea0a6",
       "name": "Arquivo do áudio",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -179,7 +179,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "fac90d57-c2cd-4cd0-98b3-cccb16e71ade",
+      "id": "7acdcea7-dbda-4aab-acfa-005c8d420fd3",
       "name": "Transcrever (OpenAI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -217,14 +217,14 @@
       },
       "credentials": {
         "openAiApi": {
-          "id": "",
+          "id": "VxS0Y8sp17yI61Ex",
           "name": "OpenAI account"
         }
       },
       "onError": "continueErrorOutput"
     },
     {
-      "id": "66812b33-dba9-496b-842b-9ec5485f0f31",
+      "id": "89afc8ba-0ba9-4223-ae08-2d32fc061da3",
       "name": "Texto do áudio",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -237,7 +237,7 @@
       }
     },
     {
-      "id": "0fa596e4-7e55-4261-8765-fd9d24f2ee0f",
+      "id": "001973e1-c351-4775-85aa-d9bb79689bb5",
       "name": "Áudio falhou",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -250,7 +250,7 @@
       }
     },
     {
-      "id": "1bee663f-a11f-4873-94b9-3181dc36e28d",
+      "id": "8f052a1f-7304-4512-aa03-148f980138e5",
       "name": "Contexto (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -279,7 +279,7 @@
       }
     },
     {
-      "id": "33a24c7a-9487-4d6c-9fc9-ce65082c4e95",
+      "id": "8fc08c29-8ea9-4d3e-87b1-e4d7a59bcfc1",
       "name": "Seguir conversa?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -297,7 +297,7 @@
           },
           "conditions": [
             {
-              "id": "f2972304-f9bb-4b81-8293-29789fac725b",
+              "id": "ffa547f6-6762-4067-b90c-941f05a3ef50",
               "leftValue": "={{ $json.status }}",
               "rightValue": "ok",
               "operator": {
@@ -312,7 +312,7 @@
       }
     },
     {
-      "id": "675aa8d4-764f-498e-a68d-76144ef320e7",
+      "id": "a7dc4354-6cc9-4ec7-b66d-59b9527cb4c8",
       "name": "Fim (duplicada / SAIR / sem estúdio)",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
@@ -323,7 +323,7 @@
       "parameters": {}
     },
     {
-      "id": "259215cd-91f6-4f64-8f31-5c369876ca2d",
+      "id": "9d101482-0c70-4d48-b843-3aeb248e0a83",
       "name": "Montar prompt",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -336,7 +336,7 @@
       }
     },
     {
-      "id": "a1a00e4b-6d66-4895-9f98-8e5e7fb7d772",
+      "id": "08e48695-e39d-44b8-bafd-c14b7f81c438",
       "name": "LLM interpreta (OpenAI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -358,7 +358,7 @@
       },
       "credentials": {
         "openAiApi": {
-          "id": "",
+          "id": "VxS0Y8sp17yI61Ex",
           "name": "OpenAI account"
         }
       },
@@ -367,7 +367,7 @@
       "maxTries": 2
     },
     {
-      "id": "199d1e9d-b3d6-4255-9c68-65862c2592e3",
+      "id": "148da49d-64c2-4cb7-9a42-407776843f60",
       "name": "Ler JSON do LLM",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -380,7 +380,7 @@
       }
     },
     {
-      "id": "d29cfe97-de49-4fb2-8249-2c9c2d60ca61",
+      "id": "375dc3e9-52a5-4ca1-9c5a-69831926c986",
       "name": "Executar ação (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -409,7 +409,7 @@
       }
     },
     {
-      "id": "7884f214-374c-4171-a170-fe5c57ee96d8",
+      "id": "1bc1faba-4653-4a6b-9115-d4ae671f631a",
       "name": "Nota API",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,

@@ -46,9 +46,9 @@ flowchart LR
 
 1. **Variáveis do n8n** (já estão no `docker-compose.yaml`): `VENHAGENDA_API_URL`, `BOT_API_KEY`, `UAZAPI_URL` e `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`.
 2. **Importe** os dois JSON (menu ⋯ → Import from file).
-3. **Credenciais:** nos nós da OpenAI, escolha sua credencial *OpenAI*. No nó "Baixar áudio", escolha a credencial *UazAPI*.
-4. **Ative** os fluxos e copie a URL de produção do nó **Webhook UazAPI** (`…/webhook/venhagenda-bot`).
-5. **No painel da UazAPI**, troque a URL de webhook da instância por essa. O número e a sessão do WhatsApp continuam os mesmos.
+3. **Credenciais:** os nós já apontam pras credenciais *OpenAI account* e *UazAPI account* da instância de produção. Em outro n8n, escolha as suas nesses nós.
+4. **Desative o fluxo antigo** e **ative o novo**. O webhook usa o mesmo caminho do antigo (`…/webhook/uazapi-webhook`), então a URL configurada na UazAPI não muda. O n8n não deixa dois fluxos ativos no mesmo caminho.
+5. Em outra instalação, copie a URL de produção do nó **Webhook UazAPI** e configure no painel da UazAPI. O número e a sessão do WhatsApp continuam os mesmos.
 6. **Confira um payload real** (aba *Executions*) e ajuste o nó **Normalizar mensagem** se algum campo vier com outro nome. Os nomes seguem o fluxo v5, que já recebia mensagens dessa instância.
 
 **Número central (plano basic):** a mesma instância atende vários estúdios. A API descobre o estúdio por, nesta ordem:
