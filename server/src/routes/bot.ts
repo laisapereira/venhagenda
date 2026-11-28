@@ -40,6 +40,9 @@ async function resolveBotTenant(instance: string, phone: string, text: string): 
     const { rows } = await pool.query('SELECT id FROM tenants WHERE slug = $1', [tag])
     if (rows[0]) return rows[0].id
   }
+  // Nome do estúdio na mensagem (texto do link da saudação: "…com a Michelle Correia Unhas")
+  const byName = await tenantNamedIn(text)
+  if (byName) return byName
   const { rows: s } = await pool.query(
     `SELECT tenant_id FROM bot_sessions WHERE phone = $1 AND updated_at > NOW() - INTERVAL '24 hours'
      ORDER BY updated_at DESC LIMIT 1`, [phone])
@@ -47,7 +50,26 @@ async function resolveBotTenant(instance: string, phone: string, text: string): 
   const { rows: c } = await pool.query(
     `SELECT a.tenant_id FROM appointments a JOIN customers c ON c.id = a.customer_id
      WHERE c.phone = $1 ORDER BY a.created_at DESC LIMIT 1`, [phone])
-  return c[0]?.tenant_id ?? null
+  if (c[0]) return c[0].tenant_id
+  // Sem nenhuma pista: estúdio padrão do número do bot (piloto = um estúdio só no número)
+  const fallback = process.env.BOT_DEFAULT_TENANT
+  if (fallback) {
+    const { rows } = await pool.query('SELECT id FROM tenants WHERE slug = $1', [fallback])
+    if (rows[0]) return rows[0].id
+  }
+  return null
+}
+
+/** Estúdio cujo nome completo aparece na mensagem (sem acento/caixa; o mais longo vence). */
+async function tenantNamedIn(text: string): Promise<number | null> {
+  const t = norm(text)
+  if (t.length < 4) return null
+  const { rows } = await pool.query('SELECT id, name FROM tenants')
+  const hit = (rows as { id: number; name: string }[])
+    .map(r => ({ id: r.id, name: norm(r.name) }))
+    .filter(r => r.name.length >= 5 && t.includes(r.name))
+    .sort((a, b) => b.name.length - a.name.length)[0]
+  return hit?.id ?? null
 }
 
 async function loadSession(tenantId: number, phone: string): Promise<Session> {

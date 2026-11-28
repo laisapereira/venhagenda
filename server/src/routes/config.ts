@@ -47,10 +47,11 @@ configRouter.get('/me', requireAuth, async (req, res) => {
   )
   const t = rows[0]
   const apiBase = process.env.API_PUBLIC_URL
-  // Link wa.me do número do bot já com o #slug: o bot reconhece o estúdio pela mensagem
+  // Link wa.me do número do bot com texto natural citando o estúdio: o bot
+  // reconhece o estúdio pelo nome na mensagem (ver resolveBotTenant)
   const botNumber = (process.env.BOT_WHATSAPP_NUMBER ?? '').replace(/\D/g, '')
   const botLink = botNumber && t
-    ? `https://wa.me/${botNumber}?text=${encodeURIComponent(`Oi! Quero agendar um horário 💅 #${t.slug}`)}`
+    ? `https://wa.me/${botNumber}?text=${encodeURIComponent(`Oi! Quero agendar um horário com a ${t.name} 💅`)}`
     : null
   res.json({
     bot_whatsapp_link:   botLink,

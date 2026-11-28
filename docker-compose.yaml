@@ -83,6 +83,8 @@ services:
       - API_PUBLIC_URL=${API_PUBLIC_URL}
       # Número do bot (55+DDD+número): o painel monta o link wa.me com o #slug do estúdio
       - BOT_WHATSAPP_NUMBER=${BOT_WHATSAPP_NUMBER}
+      # Estúdio (slug) de quem escreve pro bot sem nenhuma pista (piloto: um estúdio só no número)
+      - BOT_DEFAULT_TENANT=${BOT_DEFAULT_TENANT}
     depends_on:
       postgres:
         condition: service_healthy

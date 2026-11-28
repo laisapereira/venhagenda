@@ -86,7 +86,7 @@ before(async () => {
     DATABASE_URL: DB, JWT_SECRET: 'test-secret', BOT_API_KEY: BOT_KEY, SECRETS_KEY: 'test-secrets-key',
     UAZAPI_URL: fakeUrl, UAZAPI_TOKEN: 't', UAZAPI_INSTANCE: 'central', MP_API_URL: fakeUrl,
     SITE_BASE_URL: 'https://venhagenda.test', API_PUBLIC_URL: 'https://api.venhagenda.test',
-    BOT_WHATSAPP_NUMBER: '5571900001111',
+    BOT_WHATSAPP_NUMBER: '5571900001111', BOT_DEFAULT_TENANT: '',
   })
 
   pool = (await import('../src/db.js')).pool
@@ -365,7 +365,30 @@ test('bot: "falar com alguém" chama a dona e o bot fica quieto SÓ com essa cli
 
   // Painel mostra o link do WhatsApp do bot com o #slug
   const me = await http('GET', '/api/config/me', undefined, admin())
-  assert.match(me.body.bot_whatsapp_link, /^https:\/\/wa\.me\/5571900001111\?text=.*%23studio-teste$/)
+  assert.match(me.body.bot_whatsapp_link, /^https:\/\/wa\.me\/5571900001111\?text=/)
+  assert.ok(decodeURIComponent(me.body.bot_whatsapp_link).includes('com a Studio Teste'), 'texto natural, sem #')
+})
+
+test('bot: cliente nova sem pista nenhuma — pelo nome do estúdio ou pelo estúdio padrão do número', async () => {
+  // Texto do link da saudação: estúdio reconhecido pelo nome
+  const byName = await bot('/context', { instance: 'central', phone: '5571999990050', push_name: 'Nina', text: 'Oi! Quero agendar um horário com a Studio Teste 💅', message_id: 'd-1' })
+  assert.equal(byName.body.status, 'ok')
+  assert.equal(byName.body.tenant.slug, SLUG)
+
+  // Só "oi", número nunca visto e sem estúdio padrão: não adivinha
+  sent.length = 0
+  const lost = await bot('/context', { instance: 'central', phone: '5571999990051', push_name: 'Zé', text: 'oi', message_id: 'd-2' })
+  assert.equal(lost.body.status, 'no_tenant')
+
+  // Com BOT_DEFAULT_TENANT (piloto: o número do bot é a assistente de um estúdio só)
+  process.env.BOT_DEFAULT_TENANT = SLUG
+  try {
+    const dflt = await bot('/context', { instance: 'central', phone: '5571999990052', push_name: 'Bia', text: 'oi, tem horário amanhã?', message_id: 'd-3' })
+    assert.equal(dflt.body.status, 'ok')
+    assert.equal(dflt.body.tenant.slug, SLUG)
+  } finally {
+    process.env.BOT_DEFAULT_TENANT = ''
+  }
 })
 
 // ── 7. Lembrete 1 dia antes + resumo diário com receita ───────────────────────

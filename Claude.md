@@ -115,7 +115,7 @@ Os avisos da dona (07:00/10:00/17:30/19:00) saem só nos `work_days` de cada est
 - `/api/bot/turn` (`server/src/routes/bot.ts`) executa a ação com `createBooking`/`cancelByClient`, monta a resposta (horários numerados, PIX, etc.), envia pela UazAPI e salva `bot_sessions`.
 - `n8n/venhagenda-transmissao-semanal.json`: segunda 09:00 → `POST /api/bot/broadcast/weekly` (horários livres da semana + `tenants.broadcast_note`; 1 rodada por semana via `broadcast_runs`) → `/api/bot/send` uma a uma com intervalo. "SAIR" marca `customers.broadcast_opt_out`.
 - **Chamar a dona (handoff)**: ação `handoff` (o LLM escolhe, ou a cliente pede "falar com alguém/atendente/com a <1º nome do estúdio>"). A API grava em `handoffs`, avisa a dona no `notification_phone` com link `wa.me` pra responder do celular dela e põe `bot_sessions.paused_until = agora + 12h` **só naquela conversa** — mensagens dela nesse período são repassadas pra dona, as outras clientes seguem com o bot. O fechamento das 19h lista as perguntas do dia.
-- **Modelo de números (piloto)**: só o número do bot fica na UazAPI. A dona usa a saudação automática do WhatsApp Business com o link `wa.me/<bot>?text=…#slug` (o painel mostra pronto, via `BOT_WHATSAPP_NUMBER`); o `#slug` faz o bot reconhecer o estúdio.
+- **Modelo de números (piloto)**: só o número do bot fica na UazAPI. A dona usa a saudação automática do WhatsApp Business com o link `wa.me/<bot>?text=…#slug` (o painel mostra pronto, via `BOT_WHATSAPP_NUMBER`). O texto do link cita o nome do estúdio e o bot reconhece por ele. Ordem de resolução em `resolveBotTenant`: instância própria → `#slug` → nome do estúdio na mensagem → conversa das últimas 24h → último agendamento → `BOT_DEFAULT_TENANT`.
 - Todas as rotas `/api/bot/*` exigem `x-api-key: BOT_API_KEY`. O n8n **não** faz SQL direto. Fluxos antigos ficam em `n8n/legacy/` só como histórico. Detalhes: `n8n/README.md`.
 
 ---
@@ -219,6 +219,7 @@ UAZAPI_INSTANCE=
 SECRETS_KEY=          # cifra credenciais Mercado Pago dos estúdios
 API_PUBLIC_URL=       # URL pública da API (notification_url do PIX)
 BOT_WHATSAPP_NUMBER=  # número do bot (link wa.me no painel)
+BOT_DEFAULT_TENANT=   # slug do estúdio de quem escreve pro bot sem pista (piloto)
 # opcionais: MP_API_URL (testes), MP_PAYER_EMAIL_DOMAIN, DEMO_TENANT_IDS, DISABLE_CRON=1
 
 # n8n (docker-compose): VENHAGENDA_API_URL, BOT_API_KEY, UAZAPI_URL, N8N_BLOCK_ENV_ACCESS_IN_NODE=false

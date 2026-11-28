@@ -52,9 +52,11 @@ flowchart LR
 6. **Confira um payload real** (aba *Executions*) e ajuste o nó **Normalizar mensagem** se algum campo vier com outro nome. Os nomes seguem o fluxo v5, que já recebia mensagens dessa instância.
 
 **Número central (plano basic):** a mesma instância atende vários estúdios. A API descobre o estúdio por, nesta ordem:
-1. `#slug` na mensagem (ex.: link `wa.me/…?text=Oi%20%23studio-bella`);
-2. a conversa das últimas 24 h;
-3. o último agendamento da cliente.
+1. `#slug` na mensagem;
+2. o nome do estúdio na mensagem (o link da saudação, gerado no painel, já vem com "Quero agendar um horário com a <estúdio>");
+3. a conversa das últimas 24 h;
+4. o último agendamento da cliente;
+5. `BOT_DEFAULT_TENANT` (estúdio padrão do número, útil enquanto só um estúdio usa o número do bot).
 
 **Instância própria (premium):** o estúdio sai direto de `tenants.whatsapp_instance`.
 
