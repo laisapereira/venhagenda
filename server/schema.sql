@@ -1,7 +1,7 @@
 -- venhagenda — Schema PostgreSQL (instalações novas)
 -- Execute: psql "postgresql://user:pass@localhost:5434/evolution" -f server/schema.sql
 -- Em produção: montado em /docker-entrypoint-initdb.d/ para rodar automaticamente
--- Bancos existentes: usar server/migrations/ (001..007), nunca este arquivo.
+-- Bancos existentes: usar server/migrations/ (001..008), nunca este arquivo.
 --
 -- Nomenclatura B2B2C:
 --   tenants   = o B  (a empreendedora/estúdio, dona da agenda)
@@ -32,7 +32,10 @@ CREATE TABLE IF NOT EXISTS tenants (
   lunch_end          TIME,
   allow_reschedule   BOOLEAN NOT NULL DEFAULT false,     -- cliente pode remarcar sozinha?
   deposit_percent    INT     NOT NULL DEFAULT 0,         -- sinal via PIX (0 = sem sinal)
-  payment_timeout_min INT    NOT NULL DEFAULT 30,        -- prazo pra pagar o sinal
+  payment_timeout_min INT    NOT NULL DEFAULT 30,        -- prazo pra pagar o sinal (MP 5–30, manual até 240)
+  payment_mode       TEXT    NOT NULL DEFAULT 'mercadopago',  -- mercadopago | pix_manual
+  pix_key            TEXT,                               -- pix_manual: chave do banco da dona
+  pix_receiver_name  TEXT,                               -- pix_manual: nome como sai no comprovante
   mp_access_token_enc   TEXT,                            -- Mercado Pago, cifrado (lib/secrets.ts)
   mp_webhook_secret_enc TEXT,
   broadcast_enabled  BOOLEAN NOT NULL DEFAULT false,     -- transmissão semanal (segunda)
@@ -42,7 +45,8 @@ CREATE TABLE IF NOT EXISTS tenants (
     (lunch_start IS NULL AND lunch_end IS NULL)
     OR (lunch_start IS NOT NULL AND lunch_end IS NOT NULL AND lunch_start < lunch_end)),
   CONSTRAINT tenants_deposit_check CHECK (deposit_percent BETWEEN 0 AND 100),
-  CONSTRAINT tenants_payment_timeout_check CHECK (payment_timeout_min BETWEEN 5 AND 30)
+  CONSTRAINT tenants_payment_timeout_check CHECK (payment_timeout_min BETWEEN 5 AND 240),
+  CONSTRAINT tenants_payment_mode_check CHECK (payment_mode IN ('mercadopago', 'pix_manual'))
 );
 
 -- ── users (login admin da dona do estúdio) ───────────────────
@@ -51,6 +55,10 @@ CREATE TABLE IF NOT EXISTS users (
   tenant_id     INT          NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   email         VARCHAR(255) NOT NULL UNIQUE,
   password_hash TEXT         NOT NULL,
+  -- "esqueci minha senha": código de 6 dígitos enviado ao notification_phone do tenant
+  reset_code_hash  TEXT,
+  reset_expires_at TIMESTAMPTZ,
+  reset_attempts   INT         NOT NULL DEFAULT 0,
   created_at    TIMESTAMPTZ  DEFAULT NOW()
 );
 
@@ -169,8 +177,9 @@ CREATE TABLE IF NOT EXISTS bot_sessions (
   PRIMARY KEY (tenant_id, phone)
 );
 
--- ── payments (sinal via PIX — Mercado Pago) ──────────────────
+-- ── payments (sinal via PIX — Mercado Pago ou PIX manual) ────
 -- 1 cobrança por agendamento. external_id UNIQUE = idempotência do webhook.
+-- provider 'pix_manual': confirmado por comprovante (receipt_*) ou pela dona.
 CREATE TABLE IF NOT EXISTS payments (
   id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id      INT  NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -185,9 +194,16 @@ CREATE TABLE IF NOT EXISTS payments (
   ticket_url     TEXT,
   expires_at     TIMESTAMPTZ NOT NULL,
   paid_at        TIMESTAMPTZ,
+  verified_by    TEXT,                     -- webhook | receipt | owner
+  receipt_e2e    TEXT,                     -- pix_manual: ID da transação lido do comprovante
+  receipt_payer  TEXT,
+  receipt_amount NUMERIC(10,2),
+  receipt_paid_at TIMESTAMPTZ,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+-- Um comprovante vale uma vez só, em qualquer estúdio
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_receipt_e2e ON payments (upper(receipt_e2e)) WHERE receipt_e2e IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_external ON payments (provider, external_id) WHERE external_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_payments_pending ON payments (expires_at) WHERE status = 'pending';
 

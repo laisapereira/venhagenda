@@ -3,7 +3,7 @@ import { pool } from '../db.js'
 import { requireAuth, optionalAdmin } from '../middleware/auth.js'
 import { resolveTenant } from '../utils.js'
 import { notifyAppt } from '../lib/whatsapp.js'
-import { createBooking, cancelByClient, type CreatedVia } from '../lib/booking.js'
+import { createBooking, cancelByClient, confirmDepositByOwner, type CreatedVia } from '../lib/booking.js'
 
 export const appointmentsRouter = Router()
 
@@ -163,7 +163,10 @@ appointmentsRouter.post('/', optionalAdmin, async (req, res) => {
       start_time: a.startTime, end_time: a.endTime,
       total_price: a.totalPrice, deposit_amount: a.depositAmount,
       payment: result.payment && {
+        mode:       result.payment.mode,
         amount:     result.payment.amount,
+        pix_key:    result.payment.pixKey ?? null,
+        receiver_name: result.payment.receiverName ?? null,
         pix_code:   result.payment.pixCode,
         pix_qr_base64: result.payment.pixQrBase64,
         ticket_url: result.payment.ticketUrl,
@@ -183,8 +186,10 @@ appointmentsRouter.get('/:id/payment', async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) { res.status(404).json({ error: 'Não encontrado.' }); return }
   const { rows } = await pool.query(
     `SELECT a.status AS appointment_status, p.status, p.amount, p.pix_qr_code, p.pix_qr_base64,
-            p.ticket_url, p.expires_at
-     FROM appointments a LEFT JOIN payments p ON p.appointment_id = a.id
+            p.ticket_url, p.expires_at, p.provider, t.pix_key, t.pix_receiver_name
+     FROM appointments a
+     JOIN tenants t ON t.id = a.tenant_id
+     LEFT JOIN payments p ON p.appointment_id = a.id
      WHERE a.id = $1`, [req.params.id])
   if (!rows[0]) { res.status(404).json({ error: 'Não encontrado.' }); return }
   const r = rows[0]
@@ -194,7 +199,25 @@ appointmentsRouter.get('/:id/payment', async (req, res) => {
     amount: r.amount != null ? Number(r.amount) : null,
     pix_code: r.pix_qr_code, pix_qr_base64: r.pix_qr_base64, ticket_url: r.ticket_url,
     expires_at: r.expires_at,
+    mode: r.provider === 'pix_manual' ? 'pix_manual' : r.provider ? 'mercadopago' : null,
+    pix_key: r.provider === 'pix_manual' ? r.pix_key : null,
+    receiver_name: r.provider === 'pix_manual' ? r.pix_receiver_name : null,
   })
+})
+
+// PATCH /api/appointments/:id/deposit-paid — a dona confirma o sinal no painel
+// (PIX manual sem comprovante, ou plano B se o webhook do Mercado Pago falhar)
+appointmentsRouter.patch('/:id/deposit-paid', requireAuth, async (req, res) => {
+  if (!req.admin) { res.status(403).json({ error: 'Só a dona do estúdio pode confirmar o sinal.' }); return }
+  try {
+    const outcome = await confirmDepositByOwner(req.admin.tenant_id, req.params.id)
+    if (outcome === 'unknown') { res.status(404).json({ error: 'Esse agendamento não tem sinal pra confirmar.' }); return }
+    if (outcome === 'late_conflict') { res.status(409).json({ error: 'O horário já foi ocupado por outra cliente. Combine um novo horário ou devolva o sinal.', outcome }); return }
+    res.json({ outcome })
+  } catch (err) {
+    console.error('[appointments/deposit-paid]', err)
+    res.status(500).json({ error: 'Erro interno.' })
+  }
 })
 
 // PATCH /api/appointments/:id/cancel — admin (JWT) ou bot (apikey + studio no body)

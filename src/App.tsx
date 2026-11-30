@@ -7,6 +7,7 @@ import Login          from './pages/Login'
 import Setup          from './pages/Setup'
 import MyAppointments from './pages/MyAppointments'
 import Landing        from './pages/Landing'
+import ForgotPassword from './pages/ForgotPassword'
 
 function PrivateRoute({ children }: { children: ReactNode }) {
   const token = localStorage.getItem('token')
@@ -24,6 +25,7 @@ export default function App() {
         {/* Setup global — criação de novo estúdio */}
         <Route path="/setup" element={<Setup />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/esqueci-senha" element={<ForgotPassword />} />
 
         {/* Área admin — cada estúdio tem seu próprio slug */}
         <Route path="/:slug/admin"          element={<PrivateRoute><Admin /></PrivateRoute>} />

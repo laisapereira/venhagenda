@@ -38,6 +38,10 @@ export const api = {
       req<{ token: string }>('POST', '/auth/login', { email, password }, false),
     changePassword: (currentPassword: string, newPassword: string) =>
       req<void>('POST', '/auth/change-password', { currentPassword, newPassword }),
+    forgotPassword: (email: string) =>
+      req<{ message: string }>('POST', '/auth/forgot-password', { email }, false),
+    resetPassword: (email: string, code: string, newPassword: string) =>
+      req<{ token: string }>('POST', '/auth/reset-password', { email, code, newPassword }, false),
   },
   services: {
     list: (studio: string) =>

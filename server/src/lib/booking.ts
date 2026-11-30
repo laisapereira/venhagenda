@@ -40,12 +40,16 @@ export interface TenantSettings {
   paymentTimeoutMin: number
   mpToken: string | null
   mpWebhookSecret: string | null
+  paymentMode: 'mercadopago' | 'pix_manual'
+  pixKey: string | null
+  pixReceiverName: string | null
 }
 
 export async function getTenantSettings(tenantId: number, db: Pick<PoolClient, 'query'> = pool): Promise<TenantSettings | null> {
   const { rows } = await db.query(
     `SELECT id, name, slug, notification_phone, whatsapp_instance, allow_reschedule,
-            deposit_percent, payment_timeout_min, mp_access_token_enc, mp_webhook_secret_enc
+            deposit_percent, payment_timeout_min, mp_access_token_enc, mp_webhook_secret_enc,
+            payment_mode, pix_key, pix_receiver_name
      FROM tenants WHERE id = $1`, [tenantId])
   const t = rows[0]
   if (!t) return null
@@ -60,12 +64,16 @@ export async function getTenantSettings(tenantId: number, db: Pick<PoolClient, '
     paymentTimeoutMin: t.payment_timeout_min,
     mpToken: decryptSecret(t.mp_access_token_enc),
     mpWebhookSecret: decryptSecret(t.mp_webhook_secret_enc),
+    paymentMode: t.payment_mode === 'pix_manual' ? 'pix_manual' : 'mercadopago',
+    pixKey: t.pix_key || null,
+    pixReceiverName: t.pix_receiver_name || null,
   }
 }
 
-/** O estúdio cobra sinal de verdade? (percentual > 0 E Mercado Pago conectado) */
+/** O estúdio cobra sinal de verdade? (percentual > 0 e o meio de pagamento configurado) */
 export function depositActive(t: TenantSettings): boolean {
-  return t.depositPercent > 0 && !!t.mpToken
+  if (t.depositPercent <= 0) return false
+  return t.paymentMode === 'pix_manual' ? !!t.pixKey && !!t.pixReceiverName : !!t.mpToken
 }
 
 // ── criar agendamento ─────────────────────────────────────────────────────────
@@ -86,7 +94,10 @@ export interface BookingInput {
 }
 
 export interface PaymentInfo {
+  mode: 'mercadopago' | 'pix_manual'
   amount: number
+  pixKey?: string | null         // pix_manual: chave do banco da dona
+  receiverName?: string | null   // pix_manual: nome do recebedor
   pixCode: string | null
   pixQrBase64: string | null
   ticketUrl: string | null
@@ -248,7 +259,18 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
 
   // Sinal: gera o PIX depois do COMMIT (chamada externa fora da transação)
   let payment: PaymentInfo | null = null
-  if (status === 'pending') {
+  if (status === 'pending' && settings.paymentMode === 'pix_manual') {
+    // PIX manual: sem chamada externa. A cliente paga na chave e manda o comprovante.
+    const expiresAt = new Date(Date.now() + settings.paymentTimeoutMin * 60 * 1000)
+    await pool.query(
+      `INSERT INTO payments (tenant_id, appointment_id, provider, amount, expires_at) VALUES ($1, $2, 'pix_manual', $3, $4)`,
+      [input.tenantId, apptId, depositAmount, expiresAt])
+    payment = {
+      mode: 'pix_manual', amount: depositAmount, pixKey: settings.pixKey, receiverName: settings.pixReceiverName,
+      pixCode: null, pixQrBase64: null, ticketUrl: null,
+      expiresAt: expiresAt.toISOString(), payUntil: timeBRT(expiresAt),
+    }
+  } else if (status === 'pending') {
     const expiresAt = new Date(Date.now() + settings.paymentTimeoutMin * 60 * 1000)
     try {
       const apiBase = process.env.API_PUBLIC_URL
@@ -268,6 +290,7 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [input.tenantId, apptId, String(mp.id), depositAmount, td.qr_code ?? null, td.qr_code_base64 ?? null, td.ticket_url ?? null, expiresAt])
       payment = {
+        mode: 'mercadopago',
         amount: depositAmount,
         pixCode: td.qr_code ?? null,
         pixQrBase64: td.qr_code_base64 ?? null,
@@ -288,7 +311,10 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
     clientName, clientPhone: phone, serviceName: serviceNames, totalPrice,
     date: input.date, startTime, endTime, depositAmount: depositAmount || undefined,
     ...(oldAppt ? { oldDate: oldAppt.date, oldStartTime: oldAppt.start_time.slice(0, 5) } : {}),
-    ...(payment ? { pixCode: payment.pixCode ?? undefined, payUntil: payment.payUntil } : {}),
+    ...(payment ? {
+      pixCode: payment.pixCode ?? undefined, payUntil: payment.payUntil,
+      pixKey: payment.pixKey ?? undefined, pixReceiverName: payment.receiverName ?? undefined,
+    } : {}),
   }
   const meta: SendMeta = { tenantId: settings.id, kind: 'notification', customerId, appointmentId: apptId, instance: settings.instance }
   const notifyClientToo = input.createdVia !== 'bot'
@@ -311,13 +337,31 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
   return { ok: true, appointment, payment }
 }
 
-// ── pagamento confirmado (webhook ou checagem da cron) ────────────────────────
+// ── sinal pago: um caminho só pra webhook do MP, comprovante e dona ──────────
 
-export type PaymentOutcome = 'confirmed' | 'confirmed_late' | 'late_conflict' | 'already' | 'ignored' | 'unknown' | 'amount_mismatch'
+export type PaymentOutcome =
+  | 'confirmed' | 'confirmed_late' | 'late_conflict' | 'already'
+  | 'ignored' | 'unknown' | 'amount_mismatch' | 'receipt_reused'
 
-export async function applyProviderPayment(tenantId: number, mp: MpPayment): Promise<PaymentOutcome> {
-  if (mp.status !== 'approved') return 'ignored'
+export interface ReceiptData {
+  e2e: string
+  payer: string | null
+  amount: number
+  paidAt: string | null   // ISO
+}
 
+interface SettleInput {
+  tenantId: number
+  /** Como achar a cobrança */
+  where: { paymentId?: string; externalId?: string; appointmentId?: string }
+  verifiedBy: 'webhook' | 'receipt' | 'owner'
+  amountPaid?: number       // confere com o sinal quando informado
+  paidAt?: string | null
+  externalId?: string
+  receipt?: ReceiptData
+}
+
+async function settleDeposit(input: SettleInput): Promise<PaymentOutcome> {
   const conn = await pool.connect()
   let outcome: PaymentOutcome
   let row: any
@@ -326,26 +370,26 @@ export async function applyProviderPayment(tenantId: number, mp: MpPayment): Pro
     const { rows } = await conn.query(
       `SELECT p.id, p.status, p.amount, p.appointment_id,
               a.status AS appt_status, a.date::TEXT AS date, a.start_time::TEXT AS start_time,
-              a.end_time::TEXT AS end_time, a.total_price, a.deposit_amount, a.customer_id,
+              a.end_time::TEXT AS end_time, a.total_price, a.customer_id,
               c.name AS client_name, c.phone AS client_phone,
               (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
                  FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS service_names
        FROM payments p
        JOIN appointments a ON a.id = p.appointment_id
        JOIN customers    c ON c.id = a.customer_id
-       WHERE p.tenant_id = $1 AND p.provider = 'mercadopago'
-         AND (p.external_id = $2 OR p.appointment_id::TEXT = $3)
+       WHERE p.tenant_id = $1
+         AND (p.id::TEXT = $2 OR (p.external_id IS NOT NULL AND p.external_id = $3) OR p.appointment_id::TEXT = $4)
        FOR UPDATE OF p, a`,
-      [tenantId, String(mp.id), mp.external_reference ?? ''])
+      [input.tenantId, input.where.paymentId ?? '', input.where.externalId ?? '', input.where.appointmentId ?? ''])
     row = rows[0]
     if (!row) { await conn.query('ROLLBACK'); return 'unknown' }
 
     if (row.status === 'approved' || row.status === 'refund_needed') {
       await conn.query('COMMIT'); return 'already'
     }
-    if (Number(mp.transaction_amount) + 0.009 < Number(row.amount)) {
+    if (input.amountPaid != null && input.amountPaid + 0.009 < Number(row.amount)) {
       await conn.query('ROLLBACK')
-      console.error(`[payments] valor pago ${mp.transaction_amount} < sinal ${row.amount} (pagamento ${mp.id})`)
+      console.error(`[payments] valor pago ${input.amountPaid} < sinal ${row.amount} (cobrança ${row.id})`)
       return 'amount_mismatch'
     }
 
@@ -358,7 +402,7 @@ export async function applyProviderPayment(tenantId: number, mp: MpPayment): Pro
         `SELECT 1 FROM appointments
          WHERE tenant_id = $1 AND date = $2 AND id <> $3 AND status <> 'cancelled'
            AND start_time < $4::TIME AND end_time > $5::TIME`,
-        [tenantId, row.date, row.appointment_id, row.end_time, row.start_time])
+        [input.tenantId, row.date, row.appointment_id, row.end_time, row.start_time])
       if (clash[0]) {
         outcome = 'late_conflict'
       } else {
@@ -369,30 +413,40 @@ export async function applyProviderPayment(tenantId: number, mp: MpPayment): Pro
       outcome = 'already'
     }
 
+    const r = input.receipt
     await conn.query(
-      `UPDATE payments SET status = $2, paid_at = COALESCE($3::TIMESTAMPTZ, NOW()), external_id = COALESCE(external_id, $4)
+      `UPDATE payments SET status = $2, paid_at = COALESCE($3::TIMESTAMPTZ, NOW()),
+         external_id = COALESCE(external_id, $4), verified_by = $5,
+         receipt_e2e = COALESCE($6, receipt_e2e), receipt_payer = COALESCE($7, receipt_payer),
+         receipt_amount = COALESCE($8, receipt_amount), receipt_paid_at = COALESCE($9::TIMESTAMPTZ, receipt_paid_at)
        WHERE id = $1`,
-      [row.id, outcome === 'late_conflict' ? 'refund_needed' : 'approved', mp.date_approved, String(mp.id)])
+      [row.id, outcome === 'late_conflict' ? 'refund_needed' : 'approved', input.paidAt ?? null,
+       input.externalId ?? null, input.verifiedBy,
+       r?.e2e ?? null, r?.payer ?? null, r?.amount ?? null, r?.paidAt ?? null])
     await conn.query('COMMIT')
-  } catch (e) {
+  } catch (e: any) {
     await conn.query('ROLLBACK').catch(() => {})
+    if (e?.code === '23505' && String(e?.constraint ?? '').includes('receipt_e2e')) return 'receipt_reused'
     throw e
   } finally {
     conn.release()
   }
 
-  const settings = await getTenantSettings(tenantId)
+  const settings = await getTenantSettings(input.tenantId)
   if (settings) {
     const info: ApptInfo = {
       clientName: row.client_name, clientPhone: row.client_phone, serviceName: row.service_names,
       totalPrice: Number(row.total_price), date: row.date, startTime: row.start_time.slice(0, 5),
       endTime: row.end_time.slice(0, 5), depositAmount: Number(row.amount),
+      depositProof: input.verifiedBy === 'receipt' ? `comprovante · ID ${input.receipt?.e2e ?? '?'}`
+        : input.verifiedBy === 'owner' ? 'confirmado por você' : undefined,
     }
-    const meta: SendMeta = { tenantId, kind: 'notification', customerId: row.customer_id, appointmentId: row.appointment_id, instance: settings.instance }
+    const meta: SendMeta = { tenantId: input.tenantId, kind: 'notification', customerId: row.customer_id, appointmentId: row.appointment_id, instance: settings.instance }
     if (outcome === 'confirmed' || outcome === 'confirmed_late') {
       notifyClient('deposit_paid', info, row.client_phone, settings.name, settings.notifPhone, settings.slug, meta)
         .catch(err => console.error('[whatsapp] deposit_paid failed:', err))
-      if (settings.notifPhone) {
+      // Confirmado pela própria dona no painel: ela já sabe, não precisa de aviso
+      if (settings.notifPhone && input.verifiedBy !== 'owner') {
         notifyAppt('new', info, settings.notifPhone, settings.slug, meta)
           .catch(err => console.error('[whatsapp] notify admin failed:', err))
       }
@@ -403,6 +457,127 @@ export async function applyProviderPayment(tenantId: number, mp: MpPayment): Pro
   }
   return outcome
 }
+
+/** Webhook do Mercado Pago (ou checagem da cron): só pagamento aprovado conta. */
+export async function applyProviderPayment(tenantId: number, mp: MpPayment): Promise<PaymentOutcome> {
+  if (mp.status !== 'approved') return 'ignored'
+  return settleDeposit({
+    tenantId, verifiedBy: 'webhook',
+    where: { externalId: String(mp.id), appointmentId: mp.external_reference ?? undefined },
+    amountPaid: Number(mp.transaction_amount), paidAt: mp.date_approved, externalId: String(mp.id),
+  })
+}
+
+/** A dona marcou "Sinal recebido" no painel (vale pra PIX manual e como plano B do MP). */
+export async function confirmDepositByOwner(tenantId: number, appointmentId: string): Promise<PaymentOutcome> {
+  return settleDeposit({ tenantId, verifiedBy: 'owner', where: { appointmentId } })
+}
+
+// ── comprovante PIX lido pelo n8n (modelo de visão) ──────────────────────────
+
+/** O que o modelo de visão extraiu da imagem (formato do JSON pedido no n8n). */
+export interface ReceiptReading {
+  is_pix_receipt?: boolean
+  receiver_name?: string | null
+  amount?: number | string | null
+  paid_at?: string | null          // "2026-11-28T14:05" ou "28/11/2026 14:05"
+  e2e_id?: string | null
+  payer_name?: string | null
+}
+
+const NAME_STOP = new Set(['da', 'de', 'do', 'das', 'dos', 'e'])
+const nameTokens = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  .replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(t => t && !NAME_STOP.has(t))
+
+/**
+ * O nome no comprovante é o da dona? Bancos abreviam ("MICHELLE C S CORREIA"),
+ * então: 1º nome igual + pelo menos mais um nome (inteiro ou pela inicial).
+ */
+export function receiverMatches(configured: string, read: string): boolean {
+  const want = nameTokens(configured)
+  const got = nameTokens(read)
+  if (!want.length || !got.length || !got.includes(want[0])) return false
+  const rest = want.slice(1)
+  if (!rest.length) return true
+  return rest.some(w => got.includes(w) || got.some(g => g.length === 1 && g === w[0]))
+}
+
+function parseAmount(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v !== 'string') return null
+  const s = v.replace(/[^\d,.-]/g, '')
+  const n = Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** "28/11/2026 14:05" | "2026-11-28T14:05" → Date (horário de Brasília) */
+function parseBRDateTime(v: string | null | undefined): Date | null {
+  if (!v) return null
+  let m = v.match(/(\d{2})\/(\d{2})\/(\d{4})\D+(\d{1,2}):(\d{2})/)
+  if (m) return new Date(`${m[3]}-${m[2]}-${m[1]}T${m[4].padStart(2, '0')}:${m[5]}:00-03:00`)
+  m = v.match(/(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})/)
+  if (m) return new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4].padStart(2, '0')}:${m[5]}:00${/[+-]\d{2}:?\d{2}$|Z$/.test(v) ? '' : '-03:00'}`)
+  return null
+}
+
+export type ReceiptResult =
+  | { ok: true; outcome: PaymentOutcome; amount: number; appointment: { date: string; startTime: string; services: string } }
+  | { ok: false; reason: 'not_receipt' | 'no_pending' | 'mismatch' | 'reused' | 'unreadable'; details: string[] }
+
+export async function confirmDepositByReceipt(tenantId: number, phone: string, reading: ReceiptReading): Promise<ReceiptResult> {
+  if (!reading.is_pix_receipt) return { ok: false, reason: 'not_receipt', details: [] }
+  const settings = await getTenantSettings(tenantId)
+  if (!settings) return { ok: false, reason: 'no_pending', details: [] }
+
+  // Cobrança manual dessa cliente ainda aberta (ou vencida há pouco: pagou atrasado)
+  const { rows } = await pool.query(
+    `SELECT p.id, p.amount, p.created_at, p.status, a.date::TEXT AS date, LEFT(a.start_time::TEXT, 5) AS start_time,
+            (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
+               FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS services
+     FROM payments p
+     JOIN appointments a ON a.id = p.appointment_id
+     JOIN customers    c ON c.id = a.customer_id
+     WHERE p.tenant_id = $1 AND c.phone = $2 AND p.provider = 'pix_manual'
+       AND p.status IN ('pending', 'expired') AND a.date >= $3
+     ORDER BY (p.status = 'pending') DESC, p.created_at DESC
+     LIMIT 1`, [tenantId, normalizeBRPhone(phone), todayBRT()])
+  const pay = rows[0]
+  if (!pay) return { ok: false, reason: 'no_pending', details: [] }
+
+  const details: string[] = []
+  const amount = parseAmount(reading.amount)
+  const paidAt = parseBRDateTime(reading.paid_at)
+  const e2e = String(reading.e2e_id ?? '').replace(/\s/g, '')
+
+  if (!e2e || e2e.length < 20) details.push('ID da transação não está legível')
+  if (amount == null) details.push('valor não está legível')
+  else if (amount + 0.009 < Number(pay.amount)) details.push(`valor ${formatBRL(amount)} menor que o sinal de ${formatBRL(Number(pay.amount))}`)
+  if (!reading.receiver_name || !settings.pixReceiverName || !receiverMatches(settings.pixReceiverName, reading.receiver_name)) {
+    details.push(`recebedor "${reading.receiver_name ?? '?'}" não é ${settings.pixReceiverName ?? 'a dona'}`)
+  }
+  if (!paidAt) details.push('data/hora não estão legíveis')
+  else {
+    const earliest = new Date(pay.created_at).getTime() - 10 * 60 * 1000   // tolerância de relógio
+    const latest = Date.now() + 10 * 60 * 1000
+    if (paidAt.getTime() < earliest) details.push('comprovante é de antes da reserva')
+    if (paidAt.getTime() > latest) details.push('data do comprovante no futuro')
+  }
+  if (details.length) {
+    const unreadable = details.every(d => d.includes('legível'))
+    return { ok: false, reason: unreadable ? 'unreadable' : 'mismatch', details }
+  }
+
+  const outcome = await settleDeposit({
+    tenantId, verifiedBy: 'receipt', where: { paymentId: pay.id }, amountPaid: amount!,
+    paidAt: paidAt!.toISOString(),
+    receipt: { e2e, payer: reading.payer_name ?? null, amount: amount!, paidAt: paidAt!.toISOString() },
+  })
+  if (outcome === 'receipt_reused') return { ok: false, reason: 'reused', details: ['esse comprovante já foi usado'] }
+  if (outcome === 'amount_mismatch') return { ok: false, reason: 'mismatch', details: ['valor menor que o sinal'] }
+  return { ok: true, outcome, amount: amount!, appointment: { date: pay.date, startTime: pay.start_time, services: pay.services } }
+}
+
+const formatBRL = (n: number) => `R$ ${n.toFixed(2).replace('.', ',')}`
 
 // ── prazo do sinal vencido (cron a cada minuto) ───────────────────────────────
 

@@ -309,7 +309,10 @@ test('bot: cancelar pelo número da lista', async () => {
 })
 
 // ── 6. Lista de transmissão semanal ───────────────────────────────────────────
-test('transmissão: horários livres + recado, 1x por semana, respeita SAIR', async () => {
+// A transmissão só olha a semana corrente (até domingo); domingo à noite não sobra horário.
+const isSundayBRT = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo' })).getDay() === 0
+test('transmissão: horários livres + recado, 1x por semana, respeita SAIR',
+  { skip: isSundayBRT && 'domingo: semana corrente já acabou (em produção roda na segunda)' }, async () => {
   await http('PATCH', '/api/config', { broadcast_enabled: true, broadcast_note: 'Semana de promo no banho de gel ✨' }, admin())
 
   const optOut = await bot('/context', { instance: 'central', phone: '5571999990002', text: 'SAIR', message_id: 'wamid-sair' })
@@ -427,4 +430,53 @@ test('resumo da manhã e fechamento trazem clientes e receita', async () => {
   assert.ok(closing?.text.includes('Receita do dia: *R$ 80,00*'), closing?.text)
   assert.ok(closing?.text.includes('Amanhã: 1 cliente'), closing?.text)
   assert.ok(closing?.text.includes('Perguntas de clientes hoje: 2 (Juju, Lu)'), closing?.text)
+})
+
+test('esqueci a senha: código no WhatsApp de avisos, tentativas limitadas, entra com a senha nova', async () => {
+  // e-mail desconhecido: mesma resposta, nada enviado
+  sent.length = 0
+  const unknown = await http('POST', '/api/auth/forgot-password', { email: 'ninguem@teste.com' })
+  assert.equal(unknown.status, 200)
+  assert.equal(sent.length, 0)
+
+  const ask = await http('POST', '/api/auth/forgot-password', { email: 'DONA@teste.com' })
+  assert.equal(ask.status, 200)
+  assert.equal(ask.body.message, unknown.body.message, 'não revela se o e-mail existe')
+  const msg = sent.find(m => m.number === OWNER)
+  const code = msg?.text.match(/\*(\d{6})\*/)?.[1]
+  assert.ok(code, msg?.text)
+  const stored = await pool.query(`SELECT count(*)::int AS n FROM messages WHERE body LIKE '%' || $1 || '%'`, [code])
+  assert.equal(stored.rows[0].n, 0, 'código não fica gravado em messages')
+
+  // pedir de novo dentro de 1 min não gera outro código
+  sent.length = 0
+  await http('POST', '/api/auth/forgot-password', { email: 'dona@teste.com' })
+  assert.equal(sent.length, 0)
+
+  const wrong = code === '000000' ? '111111' : '000000'
+  const bad = await http('POST', '/api/auth/reset-password', { email: 'dona@teste.com', code: wrong, newPassword: 'novasenha1' })
+  assert.equal(bad.status, 400)
+  assert.match(bad.body.error, /Restam 4/)
+
+  const ok = await http('POST', '/api/auth/reset-password', { email: 'dona@teste.com', code, newPassword: 'novasenha1' })
+  assert.equal(ok.status, 200, JSON.stringify(ok.body))
+  assert.ok(ok.body.token)
+
+  // código é de uso único; senha antiga não entra mais, a nova entra
+  const again = await http('POST', '/api/auth/reset-password', { email: 'dona@teste.com', code, newPassword: 'outra123' })
+  assert.equal(again.status, 400)
+  assert.equal((await http('POST', '/api/auth/login', { email: 'dona@teste.com', password: 'segredo123' })).status, 401)
+  assert.equal((await http('POST', '/api/auth/login', { email: 'dona@teste.com', password: 'novasenha1' })).status, 200)
+
+  // 5 erros queimam o código
+  await pool.query(`UPDATE users SET reset_expires_at = NOW() - interval '1 hour' WHERE email = 'dona@teste.com'`)
+  sent.length = 0
+  await http('POST', '/api/auth/forgot-password', { email: 'dona@teste.com' })
+  const code2 = sent.find(m => m.number === OWNER)?.text.match(/\*(\d{6})\*/)?.[1]
+  assert.ok(code2)
+  const wrong2 = code2 === '000000' ? '111111' : '000000'
+  for (let i = 0; i < 5; i++) await http('POST', '/api/auth/reset-password', { email: 'dona@teste.com', code: wrong2, newPassword: 'xxxxxx' })
+  const burned = await http('POST', '/api/auth/reset-password', { email: 'dona@teste.com', code: code2, newPassword: 'xxxxxx' })
+  assert.equal(burned.status, 400)
+  assert.match(burned.body.error, /vencido/)
 })

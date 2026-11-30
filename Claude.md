@@ -137,6 +137,7 @@ Os avisos da dona (07:00/10:00/17:30/19:00) saem só nos `work_days` de cada est
 - RLS no Postgres por `tenant_id` (ver seção Multi-tenancy).
 - `app.set('trust proxy', 1)` pro rate limiting funcionar certo atrás do proxy do Railway.
 - Servidor recusa subir sem `JWT_SECRET` definido (`process.exit(1)` no boot).
+- **Esqueci minha senha** (`/esqueci-senha`, migration 008): `POST /api/auth/forgot-password` manda código de 6 dígitos (15 min, 5 tentativas, 1/min) pro `tenants.notification_phone` pelo número central — resposta sempre igual (não revela e-mail) e o código não é gravado em `messages` (só o HMAC em `users.reset_code_hash`). `POST /api/auth/reset-password` troca a senha e já devolve o JWT. Sem `notification_phone`, sobra o script `server/scripts/reset-password.ts`.
 - Credenciais de terceiros por estúdio (token/assinatura do Mercado Pago) cifradas com AES-256-GCM (`server/src/lib/secrets.ts`, chave `SECRETS_KEY`); o painel só vê `••••1234`. Sem `SECRETS_KEY` a API se recusa a salvar.
 - Webhook de pagamento: assinatura HMAC (`x-signature`, anti-replay de 10 min) + revalidação na API do MP com o token do estúdio.
 

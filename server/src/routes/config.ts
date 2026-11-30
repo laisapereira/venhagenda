@@ -14,7 +14,10 @@ configRouter.get('/', async (req, res) => {
 
   const { rows } = await pool.query(
     `SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT, lunch_start::TEXT, lunch_end::TEXT,
-            allow_reschedule, deposit_percent, payment_timeout_min, mp_access_token_enc IS NOT NULL AS mp_connected
+            allow_reschedule, deposit_percent, payment_timeout_min, payment_mode,
+            CASE WHEN payment_mode = 'pix_manual'
+                 THEN pix_key IS NOT NULL AND pix_receiver_name IS NOT NULL
+                 ELSE mp_access_token_enc IS NOT NULL END AS deposit_ready
      FROM tenants WHERE slug = $1`,
     [studio]
   )
@@ -30,9 +33,12 @@ configRouter.get('/', async (req, res) => {
     lunch_start:      t5(t.lunch_start),
     lunch_end:        t5(t.lunch_end),
     allow_reschedule: t.allow_reschedule,
-    // Sinal só é cobrado quando o Mercado Pago está conectado
-    deposit_percent:  t.mp_connected ? t.deposit_percent : 0,
+    // Sinal só é cobrado quando o meio de pagamento está configurado
+    deposit_percent:  t.deposit_ready ? t.deposit_percent : 0,
+    payment_mode:     t.payment_mode,
     payment_timeout_min: t.payment_timeout_min,
+    // Número do bot: a página manda a cliente enviar o comprovante por lá (PIX manual)
+    bot_whatsapp:     (process.env.BOT_WHATSAPP_NUMBER ?? '').replace(/D/g, '') || null,
   })
 })
 
@@ -41,7 +47,8 @@ configRouter.get('/me', requireAuth, async (req, res) => {
   const { rows } = await pool.query(
     `SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT, notification_phone,
             lunch_start::TEXT, lunch_end::TEXT, allow_reschedule, deposit_percent, payment_timeout_min,
-            mp_access_token_enc, mp_webhook_secret_enc, broadcast_enabled, broadcast_note
+            mp_access_token_enc, mp_webhook_secret_enc, broadcast_enabled, broadcast_note,
+            payment_mode, pix_key, pix_receiver_name
      FROM tenants WHERE id = $1`,
     [req.admin!.tenant_id]
   )
@@ -69,6 +76,9 @@ configRouter.get('/me', requireAuth, async (req, res) => {
     allow_reschedule:    !!t?.allow_reschedule,
     deposit_percent:     t?.deposit_percent ?? 0,
     payment_timeout_min: t?.payment_timeout_min ?? 30,
+    payment_mode:        t?.payment_mode ?? 'mercadopago',
+    pix_key:             t?.pix_key ?? '',
+    pix_receiver_name:   t?.pix_receiver_name ?? '',
     // Credenciais nunca voltam inteiras pro navegador
     mp_access_token:     maskSecret(decryptSecret(t?.mp_access_token_enc)),
     mp_webhook_secret:   maskSecret(decryptSecret(t?.mp_webhook_secret_enc)),
@@ -118,9 +128,22 @@ configRouter.patch('/', requireAuth, async (req, res) => {
       if (!Number.isInteger(pct) || pct < 0 || pct > 100) { res.status(400).json({ error: 'Sinal deve ser de 0 a 100%.' }); return }
       set('deposit_percent', pct)
     }
+    // Modo do sinal: Mercado Pago (automático) ou PIX manual (chave + comprovante)
+    let mode = b.payment_mode != null ? String(b.payment_mode) : null
+    if (mode != null) {
+      if (mode !== 'mercadopago' && mode !== 'pix_manual') { res.status(400).json({ error: 'Modo de pagamento inválido.' }); return }
+      set('payment_mode', mode)
+    } else if (b.payment_timeout_min != null) {
+      const { rows: cur } = await pool.query('SELECT payment_mode FROM tenants WHERE id = $1', [req.admin!.tenant_id])
+      mode = cur[0]?.payment_mode ?? 'mercadopago'
+    }
+    if (b.pix_key != null) set('pix_key', String(b.pix_key).trim().slice(0, 140) || null)
+    if (b.pix_receiver_name != null) set('pix_receiver_name', String(b.pix_receiver_name).trim().slice(0, 120) || null)
     if (b.payment_timeout_min != null) {
       const min = Number(b.payment_timeout_min)
-      if (!Number.isInteger(min) || min < 5 || min > 30) { res.status(400).json({ error: 'Prazo do PIX deve ser de 5 a 30 minutos.' }); return }
+      // Mercado Pago confirma sozinho (prazo curto); no manual depende de comprovante/dona
+      const max = mode === 'pix_manual' ? 240 : 30
+      if (!Number.isInteger(min) || min < 5 || min > max) { res.status(400).json({ error: `Prazo do sinal deve ser de 5 a ${max} minutos.` }); return }
       set('payment_timeout_min', min)
     }
 

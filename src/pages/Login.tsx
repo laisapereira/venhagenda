@@ -54,6 +54,9 @@ export default function Login() {
           <label htmlFor="login-pass" style={labelStyle}>Senha</label>
           <PasswordField id="login-pass" value={password} onChange={setPassword} show={showPass}
             onToggle={() => setShowPass((s) => !s)} autoComplete="current-password" placeholder="Sua senha" />
+          <div style={{ textAlign: "right", marginTop: 8, fontSize: 14 }}>
+            <Link to="/esqueci-senha">Esqueci minha senha</Link>
+          </div>
         </div>
 
         <button type="submit" disabled={loading} style={{ ...primaryButtonStyle(loading), marginTop: 6 }}>
