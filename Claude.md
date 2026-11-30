@@ -80,6 +80,12 @@ Cada estúdio pode editar/adicionar serviços depois via `/:slug/admin/services`
 - Webhook: `POST /api/payments/mercadopago/webhook?tenant=SLUG`. O corpo **nunca** é confiado: a API busca o pagamento no MP com o token do estúdio; valida `x-signature` se o estúdio cadastrou a assinatura secreta. Idempotente (`applyProviderPayment`).
 - Cron a cada minuto (`expireOverduePayments`): prazo vencido → consulta o MP mais uma vez (webhook perdido) → senão cancela o agendamento, cancela a cobrança no MP e avisa a cliente. Pagou depois do prazo: reconfirma se o horário ainda está livre; se não, `payments.status = 'refund_needed'` e a dona é avisada pra devolver.
 
+### Sinal por PIX manual + comprovante (migration 008)
+- Pra quem não usa Mercado Pago: `tenants.payment_mode = 'pix_manual'` + `pix_key` + `pix_receiver_name` (nome como aparece no comprovante). Prazo pode ir até 240 min (MP: 5–30). Configurável no painel (⚙️ → Sinal via PIX → "PIX na minha chave").
+- A cliente recebe a chave (site, WhatsApp, área da cliente) e manda o **print do comprovante** pro bot. O n8n passa a imagem num modelo de visão, que só **lê** `{is_pix_receipt, receiver_name, amount, paid_at, e2e_id, payer_name}`; `POST /api/bot/receipt` → `confirmDepositByReceipt` confere valor ≥ sinal, recebedor (1º nome + outro nome/inicial — bancos abreviam), data entre a reserva e agora, e o **ID E2E único** (`idx_payments_receipt_e2e`, vale entre estúdios). Desde a migration 009 também confere, **quando aparecem no comprovante**, o banco de destino (`tenants.pix_bank`, opcional; `bankMatches` entende "Nubank" ≈ "NU PAGAMENTOS - IP") e a chave de destino, mesmo mascarada (`keyMatches`: "•••.456.789-••", "mi****@icloud.com").
+- Bateu: `settleDeposit` confirma, avisa a cliente e a dona (com o ID, pedindo pra conferir no extrato — sem API do banco não dá pra provar que caiu). Não bateu / repetido / sem sinal pendente: avisa a dona (entra em `handoffs`, sem pausar o bot). Ilegível: pede print melhor.
+- A dona também confirma na mão: botão "Sinal recebido ✅" no detalhe do agendamento → `PATCH /api/appointments/:id/deposit-paid`.
+
 ### Remarcação
 - `tenants.allow_reschedule` (**default false**). Desligado: API recusa `reschedule_id` (403), o bot oferece cancelar, e o site/área da cliente escondem "Remarcar". Sinal já pago acompanha o horário remarcado.
 

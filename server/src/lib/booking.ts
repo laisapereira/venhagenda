@@ -43,13 +43,14 @@ export interface TenantSettings {
   paymentMode: 'mercadopago' | 'pix_manual'
   pixKey: string | null
   pixReceiverName: string | null
+  pixBank: string | null
 }
 
 export async function getTenantSettings(tenantId: number, db: Pick<PoolClient, 'query'> = pool): Promise<TenantSettings | null> {
   const { rows } = await db.query(
     `SELECT id, name, slug, notification_phone, whatsapp_instance, allow_reschedule,
             deposit_percent, payment_timeout_min, mp_access_token_enc, mp_webhook_secret_enc,
-            payment_mode, pix_key, pix_receiver_name
+            payment_mode, pix_key, pix_receiver_name, pix_bank
      FROM tenants WHERE id = $1`, [tenantId])
   const t = rows[0]
   if (!t) return null
@@ -67,6 +68,7 @@ export async function getTenantSettings(tenantId: number, db: Pick<PoolClient, '
     paymentMode: t.payment_mode === 'pix_manual' ? 'pix_manual' : 'mercadopago',
     pixKey: t.pix_key || null,
     pixReceiverName: t.pix_receiver_name || null,
+    pixBank: t.pix_bank || null,
   }
 }
 
@@ -483,6 +485,8 @@ export interface ReceiptReading {
   paid_at?: string | null          // "2026-11-28T14:05" ou "28/11/2026 14:05"
   e2e_id?: string | null
   payer_name?: string | null
+  receiver_bank?: string | null    // instituição de destino ("Nu Pagamentos S.A.")
+  receiver_key?: string | null     // chave de destino, às vezes mascarada ("•••.456.789-••")
 }
 
 const NAME_STOP = new Set(['da', 'de', 'do', 'das', 'dos', 'e'])
@@ -500,6 +504,68 @@ export function receiverMatches(configured: string, read: string): boolean {
   const rest = want.slice(1)
   if (!rest.length) return true
   return rest.some(w => got.includes(w) || got.some(g => g.length === 1 && g === w[0]))
+}
+
+const plain = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+
+// Nome comercial ↔ razão social que aparece no comprovante
+const BANK_ALIASES: [string, RegExp][] = [
+  ['nubank',        /\bnu ?bank\b|\bnu pagamentos\b|\bnu financeira\b|^nu$/],
+  ['mercadopago',   /\bmercado ?pago\b/],
+  ['picpay',        /\bpic ?pay\b/],
+  ['inter',         /\b(banco )?inter\b/],
+  ['c6',            /\bc6\b/],
+  ['pagbank',       /\bpag ?bank\b|\bpag ?seguro\b/],
+  ['caixa',         /\bcaixa\b|\bcef\b/],
+  ['bb',            /\bbanco do brasil\b|^bb$/],
+  ['itau',          /\bitau\b/],
+  ['bradesco',      /\bbradesco\b|\bnext\b/],
+  ['santander',     /\bsantander\b/],
+  ['sicoob',        /\bsicoob\b|\bbancoob\b/],
+  ['sicredi',       /\bsicredi\b/],
+  ['neon',          /\bneon\b/],
+  ['original',      /\boriginal\b/],
+  ['will',          /\bwill ?bank\b/],
+  ['btg',           /\bbtg\b/],
+  ['xp',            /\bxp\b/],
+  ['stone',         /\bstone\b/],
+  ['infinitepay',   /\binfinite ?pay\b|\bcloudwalk\b/],
+]
+const BANK_FILLER = new Set(['banco', 'bco', 'sa', 's', 'a', 'instituicao', 'de', 'do', 'da', 'pagamento', 'pagamentos', 'ip', 'ltda', 'me', 'financeira', 'multiplo', 'digital', 'bank'])
+
+function bankId(s: string): string | null {
+  const t = plain(s).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim()
+  for (const [id, re] of BANK_ALIASES) if (re.test(t)) return id
+  return null
+}
+
+/** O banco de destino lido no comprovante é o banco da dona? ("Nubank" ≈ "NU PAGAMENTOS - IP") */
+export function bankMatches(configured: string, read: string): boolean {
+  const a = bankId(configured), b = bankId(read)
+  if (a && b) return a === b
+  // Banco fora da lista: algum nome significativo em comum
+  const toks = (s: string) => plain(s).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(w => w.length >= 3 && !BANK_FILLER.has(w))
+  const want = toks(configured)
+  return toks(read).some(w => want.includes(w))
+}
+
+const MASK = /[*•●∗·]/
+/**
+ * A chave lida bate com a cadastrada? Bancos mascaram ("•••.456.789-••",
+ * "mi****@icloud.com"): cada trecho mascarado vira curinga e o visível tem que bater.
+ * Retorna null quando não dá pra conferir (nada visível).
+ */
+export function keyMatches(configured: string, read: string): boolean | null {
+  const numeric = /^[\d\s.()+/-]+$/.test(configured.trim())
+  const clean = (s: string) => numeric ? s.replace(/[\s.()+/-]/g, '') : plain(s).replace(/\s/g, '')
+  const r = clean(read)
+  const visible = r.replace(new RegExp(MASK.source, 'g'), '')
+  if (visible.length < 3) return null
+  const pattern = new RegExp('^' + r.split(new RegExp(`${MASK.source}+`)).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
+  const c = clean(configured)
+  // Celular: com ou sem o 55 na frente
+  const candidates = numeric ? [c, c.replace(/^55(?=\d{10,11}$)/, ''), /^\d{10,11}$/.test(c) ? `55${c}` : c] : [c]
+  return candidates.some(x => pattern.test(x))
 }
 
 function parseAmount(v: unknown): number | null {
@@ -554,6 +620,13 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
   else if (amount + 0.009 < Number(pay.amount)) details.push(`valor ${formatBRL(amount)} menor que o sinal de ${formatBRL(Number(pay.amount))}`)
   if (!reading.receiver_name || !settings.pixReceiverName || !receiverMatches(settings.pixReceiverName, reading.receiver_name)) {
     details.push(`recebedor "${reading.receiver_name ?? '?'}" não é ${settings.pixReceiverName ?? 'a dona'}`)
+  }
+  // Banco e chave de destino: só conferem quando aparecem no comprovante
+  if (reading.receiver_bank && settings.pixBank && !bankMatches(settings.pixBank, reading.receiver_bank)) {
+    details.push(`banco de destino "${reading.receiver_bank}" não é ${settings.pixBank}`)
+  }
+  if (reading.receiver_key && settings.pixKey && keyMatches(settings.pixKey, reading.receiver_key) === false) {
+    details.push(`chave de destino "${reading.receiver_key}" não é a chave cadastrada`)
   }
   if (!paidAt) details.push('data/hora não estão legíveis')
   else {

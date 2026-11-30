@@ -2,8 +2,8 @@ import { Router } from 'express'
 import { pool } from '../db.js'
 import { botAuth } from '../middleware/auth.js'
 import {
-  addDays, cancelByClient, createBooking, depositActive, getTenantSettings,
-  normalizeBRPhone, timeBRT, todayBRT, type TenantSettings,
+  addDays, cancelByClient, confirmDepositByReceipt, createBooking, depositActive, getTenantSettings,
+  normalizeBRPhone, timeBRT, todayBRT, type ReceiptReading, type TenantSettings,
 } from '../lib/booking.js'
 import { depositRequestText, formatDate, formatPhone, formatPrice, sendText } from '../lib/whatsapp.js'
 
@@ -211,6 +211,7 @@ botRouter.post('/context', async (req, res) => {
         allow_reschedule: settings.allowReschedule,
         deposit_percent: depositActive(settings) ? settings.depositPercent : 0,
         payment_timeout_min: settings.paymentTimeoutMin,
+        payment_mode: settings.paymentMode,
       },
       now: { date: today, weekday: WEEKDAYS[new Date(`${today}T12:00:00`).getDay()], time: timeBRT() },
       client: { phone, name: clientName },
@@ -377,6 +378,7 @@ async function runAction(t: TenantSettings, phone: string, pushName: string, tex
           clientName: name, clientPhone: phone, serviceName: a.serviceNames, totalPrice: a.totalPrice,
           date: a.date, startTime: a.startTime, depositAmount: a.depositAmount,
           pixCode: result.payment.pixCode ?? undefined, payUntil: result.payment.payUntil,
+          pixKey: result.payment.pixKey ?? undefined, pixReceiverName: result.payment.receiverName ?? undefined,
         }, t.name) }
       }
       const what = s.intent === 'remarcar' ? 'Remarquei' : 'Agendei'
@@ -443,6 +445,90 @@ async function runAction(t: TenantSettings, phone: string, pushName: string, tex
 function rescheduleDisabledText(): string {
   return 'Aqui a gente não faz remarcação 🙏 Se precisar, eu cancelo o seu horário e você agenda um novo. Qual deles você quer cancelar? Responda com o número:'
 }
+
+// ── POST /api/bot/receipt ─────────────────────────────────────────────────────
+// A cliente mandou uma imagem. O n8n passa a imagem num modelo de visão e manda
+// só o que ele leu: { is_pix_receipt, receiver_name, amount, paid_at, e2e_id, payer_name }.
+// A API confere com o sinal pendente (PIX manual) e confirma, ou chama a dona.
+botRouter.post('/receipt', async (req, res) => {
+  try {
+    const { instance = '', push_name = '', message_id } = req.body as Record<string, string>
+    const phone = normalizeBRPhone(String(req.body.phone ?? ''))
+    const reading: ReceiptReading = typeof req.body.reading === 'object' && req.body.reading ? req.body.reading : {}
+    if (!phone) { res.status(400).json({ error: 'phone é obrigatório.' }); return }
+
+    // Estúdio: o do sinal manual em aberto dessa cliente; senão, a resolução de sempre
+    const { rows: open } = await pool.query(
+      `SELECT p.tenant_id FROM payments p
+         JOIN appointments a ON a.id = p.appointment_id
+         JOIN customers    c ON c.id = a.customer_id
+        WHERE c.phone = $1 AND p.provider = 'pix_manual' AND p.status IN ('pending', 'expired') AND a.date >= $2
+        ORDER BY (p.status = 'pending') DESC, p.created_at DESC LIMIT 1`, [phone, todayBRT()])
+    const tenantId: number | null = open[0]?.tenant_id ?? await resolveBotTenant(instance, phone, '')
+    if (!tenantId) { res.json({ status: 'no_tenant' }); return }
+    const t = (await getTenantSettings(tenantId))!
+
+    const summary = reading.is_pix_receipt
+      ? `[comprovante] ${reading.amount ?? '?'} · ${reading.receiver_name ?? '?'} · ${reading.paid_at ?? '?'} · E2E ${reading.e2e_id ?? '?'}`
+      : '[imagem]'
+    const { rows: inserted } = await pool.query(
+      `INSERT INTO messages (tenant_id, phone, direction, kind, body, whatsapp_instance, external_id)
+       VALUES ($1, $2, 'inbound', 'bot', $3, $4, $5)
+       ON CONFLICT (whatsapp_instance, external_id) WHERE external_id IS NOT NULL DO NOTHING
+       RETURNING id`, [tenantId, phone, summary, instance || null, message_id || null])
+    if (message_id && !inserted[0]) { res.json({ status: 'duplicate' }); return }
+
+    const { rows: cust } = await pool.query('SELECT name FROM customers WHERE phone = $1', [phone])
+    const name: string = cust[0]?.name || push_name || ''
+    const reply = (text: string) => sendText(phone, text, { tenantId, kind: 'bot', instance: t.instance })
+      .catch(err => console.error('[bot/receipt] envio falhou:', err))
+    // Avisa a dona (entra no fechamento das 19h como pergunta do dia), sem pausar o bot
+    const tellOwner = async (title: string, lines: string[]) => {
+      await pool.query(`INSERT INTO handoffs (tenant_id, phone, client_name, question) VALUES ($1, $2, $3, $4)`,
+        [tenantId, phone, name || null, `${title}: ${lines.join('; ')}`.slice(0, 1000)])
+      if (!t.notifPhone) return
+      await sendText(t.notifPhone,
+        `🧾 *${title}*\n👤 ${name || 'Cliente'}\n📱 ${formatPhone(phone)}\n\n${lines.map(l => `• ${l}`).join('\n')}\n\n` +
+        `Confira no extrato. Se o PIX caiu, confirme no painel: abra o agendamento → *Sinal recebido ✅*.\nFalar com ela: https://wa.me/${phone}`,
+        { tenantId, kind: 'notification', instance: t.instance }).catch(err => console.error('[bot/receipt] aviso falhou:', err))
+    }
+
+    const result = await confirmDepositByReceipt(tenantId, phone, reading)
+    if (result.ok) {
+      // settleDeposit já avisou a cliente (confirmado) e a dona (com o ID pra conferir)
+      if (result.outcome === 'already') await reply('Esse sinal já está confirmado ✅ Te espero no dia! 💅')
+      if (result.outcome === 'late_conflict') {
+        await reply(`Recebi seu comprovante 🙏 mas o prazo do sinal tinha passado e o horário já foi ocupado 😕 Avisei a ${t.name}: ela vai te chamar pra combinar outro horário ou devolver o PIX.`)
+      }
+      res.json({ status: 'ok', outcome: result.outcome }); return
+    }
+
+    switch (result.reason) {
+      case 'not_receipt':
+        await reply(`Recebi sua imagem! 📷 Por aqui eu só consigo ler *comprovante de PIX* do sinal. Se quiser falar com a ${t.name}, é só pedir.`)
+        break
+      case 'no_pending':
+        await reply(`Recebi o comprovante 🙏 mas não achei nenhum horário seu aguardando sinal aqui. Passei pra ${t.name} conferir.`)
+        await tellOwner('Comprovante sem sinal pendente', [summary])
+        break
+      case 'unreadable':
+        await reply(`Não consegui ler direito o comprovante 😅 (${result.details.join(', ')}).\n\nManda um *print* da tela do comprovante, que mostre o valor, a data e o *ID da transação* 🙏`)
+        break
+      case 'reused':
+        await reply('Esse comprovante já foi usado em outro agendamento 🤔 Se foi engano, manda o comprovante do PIX desse horário.')
+        await tellOwner('Comprovante repetido', [summary, 'esse ID de transação já confirmou outro sinal'])
+        break
+      case 'mismatch':
+        await reply(`Hmm, algo não bateu no comprovante: ${result.details.join('; ')}. Passei pra ${t.name} conferir — assim que ela ver o PIX, seu horário é confirmado 💅`)
+        await tellOwner('Comprovante pra conferir', [...result.details, summary])
+        break
+    }
+    res.json({ status: result.reason, details: result.details })
+  } catch (err) {
+    console.error('[bot/receipt]', err)
+    res.status(500).json({ error: 'Erro interno.' })
+  }
+})
 
 // ── POST /api/bot/send ────────────────────────────────────────────────────────
 // Envio avulso pelo n8n (transmissão semanal, aviso de áudio não entendido).

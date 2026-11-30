@@ -156,15 +156,23 @@ export async function notifyAppt(
   await sendText(toPhone, text, meta)
 }
 
+/** "Oi, Ana! 👋" — primeiro nome como a cliente digitou no site/bot; sem nome, "Oi! 👋". */
+function hi(appt: ApptInfo, emoji = ''): string {
+  const first = (appt.clientName ?? '').trim().split(/\s+/)[0] ?? ''
+  const name = first && /\p{L}/u.test(first)
+    ? first.charAt(0).toLocaleUpperCase('pt-BR') + first.slice(1).toLocaleLowerCase('pt-BR') : ''
+  return (name ? `Oi, ${name}!` : 'Oi!') + (emoji ? ' ' + emoji : '')
+}
+
 /** Mensagem com o PIX do sinal — usada pelo WhatsApp (site) e pela resposta do bot. */
 export function depositRequestText(appt: ApptInfo, studioName: string): string {
   const date  = formatDate(appt.date)
   const until = appt.payUntil ? ` até as *${appt.payUntil}*` : ''
   if (appt.pixKey) {
     // PIX manual: chave da dona + comprovante pro bot
-    return `Oi! 💅 Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, faça um PIX de *${formatPrice(appt.depositAmount ?? 0)}*${until}:\n🔑 Chave: *${appt.pixKey}*\n👤 ${appt.pixReceiverName ?? studioName}\n\nDepois é só *mandar o comprovante aqui* (print ou foto) que eu confirmo na hora ✅`
+    return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, faça um PIX de *${formatPrice(appt.depositAmount ?? 0)}*${until}:\n🔑 Chave: *${appt.pixKey}*\n👤 ${appt.pixReceiverName ?? studioName}\n\nDepois é só *mandar o comprovante aqui* (print ou foto) que eu confirmo na hora ✅`
   }
-  return `Oi! 💅 Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, pague o sinal de *${formatPrice(appt.depositAmount ?? 0)}* via PIX${until}. Depois disso o horário é liberado.`
+  return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, pague o sinal de *${formatPrice(appt.depositAmount ?? 0)}* via PIX${until}. Depois disso o horário é liberado.`
     + (appt.pixCode ? `\n\nPIX copia e cola 👇\n\n${appt.pixCode}` : '')
     + `\n\nAssim que o pagamento cair, eu te aviso por aqui ✅`
 }
@@ -190,24 +198,24 @@ export async function notifyClient(
 
   let text: string
   if (event === 'confirmed') {
-    text = `Oi! 👋 Aqui é a assistente de agenda da *${studioName}*.\n\nSeu agendamento foi confirmado!\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 ${price}${contact}`
+    text = `${hi(appt, '👋')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu agendamento foi confirmado!\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 ${price}${contact}`
   } else if (event === 'rescheduled') {
     const oldLine = (appt.oldDate && appt.oldStartTime)
       ? `\n🕐 Antes: ${formatDate(appt.oldDate)} às ${appt.oldStartTime}`
       : ''
-    text = `Oi! 👋 Aqui é a assistente de agenda da *${studioName}*.\n\nSua remarcação foi confirmada!${oldLine}\n📅 Agora: ${date} às ${appt.startTime}${range}\n✨ ${appt.serviceName}\n💰 ${price}${contact}`
+    text = `${hi(appt, '👋')} Aqui é a assistente de agenda da *${studioName}*.\n\nSua remarcação foi confirmada!${oldLine}\n📅 Agora: ${date} às ${appt.startTime}${range}\n✨ ${appt.serviceName}\n💰 ${price}${contact}`
   } else if (event === 'reminder') {
     const when = appt.whenLabel ? ` é *${appt.whenLabel}*` : ' está se aproximando'
-    text = `Oi! 🌸 Aqui é a assistente de agenda da *${studioName}*.\n\nLembrando que seu horário${when}:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 ${price}${contact}`
+    text = `${hi(appt, '🌸')} Aqui é a assistente de agenda da *${studioName}*.\n\nLembrando que seu horário${when}:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 ${price}${contact}`
   } else if (event === 'deposit_requested') {
     text = depositRequestText(appt, studioName)
   } else if (event === 'deposit_paid') {
     const rest = Math.max(0, appt.totalPrice - (appt.depositAmount ?? 0))
-    text = `Oi! 💅 Aqui é a assistente de agenda da *${studioName}*.\n\nRecebemos seu sinal de *${formatPrice(appt.depositAmount ?? 0)}* e seu horário está *confirmado*!\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 Restante no dia: ${formatPrice(rest)}${contact}`
+    text = `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nRecebemos seu sinal de *${formatPrice(appt.depositAmount ?? 0)}* e seu horário está *confirmado*!\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}${range}\n💰 Restante no dia: ${formatPrice(rest)}${contact}`
   } else if (event === 'deposit_expired') {
-    text = `Oi! Aqui é a assistente de agenda da *${studioName}*.\n\nO prazo pra pagar o sinal do seu horário de ${date} às ${appt.startTime} terminou, então ele foi liberado. 😕\n\nSe ainda quiser, é só agendar de novo:${bookLink}`
+    text = `${hi(appt)} Aqui é a assistente de agenda da *${studioName}*.\n\nO prazo pra pagar o sinal do seu horário de ${date} às ${appt.startTime} terminou, então ele foi liberado. 😕\n\nSe ainda quiser, é só agendar de novo:${bookLink}`
   } else {
-    text = `Oi! Aqui é a assistente de agenda da *${studioName}*.\n\nSeu cancelamento foi confirmado.\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPara reagendar quando quiser:${bookLink} 💅`
+    text = `${hi(appt)} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu cancelamento foi confirmado.\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPara reagendar quando quiser:${bookLink} 💅`
   }
 
   await sendText(toPhone, text, meta)

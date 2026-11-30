@@ -2,7 +2,7 @@
   "name": "venhagenda · bot WhatsApp (híbrido)",
   "nodes": [
     {
-      "id": "3b60e5e6-fd6f-45a1-9bb3-2f297cd39942",
+      "id": "8fde197c-273d-4b2f-8256-c74c51028a8e",
       "name": "Sobre",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -18,7 +18,7 @@
       }
     },
     {
-      "id": "6c18903f-de24-4283-9e76-4af9312ababe",
+      "id": "0f75881a-58e2-4176-8dd1-e15d73461bd6",
       "name": "Webhook UazAPI",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
@@ -32,10 +32,10 @@
         "responseMode": "onReceived",
         "options": {}
       },
-      "webhookId": "f0bed6bd-9ac1-47dc-9ae1-8a5b0f9a0da4"
+      "webhookId": "99f827fd-2554-4605-9e55-7acb4e025ec8"
     },
     {
-      "id": "fc91e5c2-094e-4624-a569-9a730057dce9",
+      "id": "7259c75e-321b-4971-b1a3-87c8e78743ac",
       "name": "Normalizar mensagem",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -44,11 +44,11 @@
         0
       ],
       "parameters": {
-        "jsCode": "// Payload do webhook da UazAPI → formato único.\n// ⚠️ Confirme os nomes dos campos com um payload real da sua instância\n// (aba Executions do n8n) antes de ativar em produção.\nconst body = $input.first().json.body ?? {};\nconst msg  = body.message ?? {};\nconst chat = body.chat ?? {};\n\nconst jid   = String(msg.chatid ?? chat.wa_chatid ?? msg.sender ?? '');\nconst phone = jid.replace(/@.*/, '').replace(/\\D/g, '');\nconst type  = String(msg.messageType ?? msg.type ?? chat.wa_lastMessageType ?? '').toLowerCase();\n\nreturn [{ json: {\n  phone,\n  pushName:  chat.wa_contactName ?? msg.senderName ?? '',\n  text:      String(msg.text ?? msg.content?.text ?? msg.content ?? '').trim(),\n  isAudio:   type.includes('audio') || type.includes('ptt'),\n  messageId: msg.messageid ?? msg.id ?? null,\n  instance:  body.instanceName ?? body.instance ?? body.owner ?? '',\n  ignore:    Boolean(msg.fromMe || msg.isGroup || chat.wa_isGroup || jid.endsWith('@g.us') || !phone),\n} }];"
+        "jsCode": "// Payload do webhook da UazAPI → formato único.\n// ⚠️ Confirme os nomes dos campos com um payload real da sua instância\n// (aba Executions do n8n) antes de ativar em produção.\nconst body = $input.first().json.body ?? {};\nconst msg  = body.message ?? {};\nconst chat = body.chat ?? {};\n\nconst jid   = String(msg.chatid ?? chat.wa_chatid ?? msg.sender ?? '');\nconst phone = jid.replace(/@.*/, '').replace(/\\D/g, '');\nconst type  = String(msg.messageType ?? msg.type ?? chat.wa_lastMessageType ?? '').toLowerCase();\n\nreturn [{ json: {\n  phone,\n  pushName:  chat.wa_contactName ?? msg.senderName ?? '',\n  text:      String(msg.text ?? msg.content?.text ?? msg.content ?? '').trim(),\n  isAudio:   type.includes('audio') || type.includes('ptt'),\n  isImage:   type.includes('image'),\n  messageId: msg.messageid ?? msg.id ?? null,\n  instance:  body.instanceName ?? body.instance ?? body.owner ?? '',\n  ignore:    Boolean(msg.fromMe || msg.isGroup || chat.wa_isGroup || jid.endsWith('@g.us') || !phone),\n} }];"
       }
     },
     {
-      "id": "0baa067d-7ddb-4e81-a806-fc4a2478c5b0",
+      "id": "ecb22025-9cbc-4d6f-ae1a-73a2d3eab067",
       "name": "Ignorar?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -66,8 +66,8 @@
           },
           "conditions": [
             {
-              "id": "4c24da49-85bb-469c-a9d5-6362da216b2a",
-              "leftValue": "={{ $json.ignore || (!$json.text && !$json.isAudio) }}",
+              "id": "c0bf40ce-c9d6-4d7d-a60c-33194b61788f",
+              "leftValue": "={{ $json.ignore || (!$json.text && !$json.isAudio && !$json.isImage) }}",
               "rightValue": true,
               "operator": {
                 "type": "boolean",
@@ -82,7 +82,7 @@
       }
     },
     {
-      "id": "23181e2a-5468-49ed-be1d-d414ebf2fcd5",
+      "id": "31866659-3125-449c-8042-ce5b1f26a5da",
       "name": "Fim (ignorada)",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
@@ -93,7 +93,196 @@
       "parameters": {}
     },
     {
-      "id": "cfb79bee-ad2b-4e78-baea-68870d53a7b7",
+      "id": "ed8cd775-b58d-49dd-ab97-fcf8c3c5504d",
+      "name": "É imagem?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -460
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "9a08a241-bcca-4f5d-9836-c98069f0e40d",
+              "leftValue": "={{ $json.isImage }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fb33ac54-a9de-45a0-9b9c-276ca3161092",
+      "name": "Baixar imagem (UazAPI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.UAZAPI_URL }}/message/download",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $json.messageId, return_link: true }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "uazapiHeaderAuth",
+          "name": "UazAPI token"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "36195cd5-06d6-4bfd-8b2b-5bf99edc57d0",
+      "name": "Arquivo da imagem",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -560
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.fileURL ?? $json.url }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6ad7069f-2ce0-4f3f-a3d2-c1dccb2eea8e",
+      "name": "Montar leitura",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -560
+      ],
+      "parameters": {
+        "jsCode": "// Imagem baixada → data URL → pedido pro modelo de visão.\n// O modelo só LÊ o comprovante; quem confere valor, recebedor, data e\n// se o ID já foi usado é a API (/api/bot/receipt).\nconst bin  = $input.first().binary?.data;\nconst buf  = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst mime = bin?.mimeType || 'image/jpeg';\n\nconst prompt = [\n  'Você lê imagens que clientes de um estúdio de beleza mandam no WhatsApp.',\n  'Diga se a imagem é um COMPROVANTE de transferência PIX (print ou foto) e extraia os dados exatamente como aparecem.',\n  'Responda SÓ com JSON:',\n  '{\"is_pix_receipt\": true ou false,',\n  ' \"receiver_name\": nome de quem RECEBEU (destino / favorecido / \"para\") ou null,',\n  ' \"receiver_bank\": instituição de quem RECEBEU (banco de destino, ex: \"NU PAGAMENTOS - IP\") ou null,',\n  ' \"receiver_key\": chave PIX de destino exatamente como aparece, inclusive com asteriscos se estiver mascarada, ou null,',\n  ' \"amount\": valor em reais como número (ex: 40.5) ou null,',\n  ' \"paid_at\": data e hora do pagamento no formato \"DD/MM/AAAA HH:MM\" ou null,',\n  ' \"e2e_id\": ID da transação / identificador / ID E2E (normalmente começa com E e tem 32 caracteres), copiado exatamente, ou null,',\n  ' \"payer_name\": nome de quem PAGOU (origem / \"de\") ou null}',\n  'Não invente nem complete nada: se um campo não estiver legível, use null.',\n].join('\\n');\n\nreturn [{ json: { visionBody: {\n  model: 'gpt-4o-mini',\n  temperature: 0,\n  response_format: { type: 'json_object' },\n  messages: [\n    { role: 'system', content: prompt },\n    { role: 'user', content: [\n      { type: 'image_url', image_url: { url: 'data:' + mime + ';base64,' + buf.toString('base64'), detail: 'high' } },\n    ] },\n  ],\n} } }];\n"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "7bc21bfa-786d-4ee4-b242-0132cdabb89b",
+      "name": "Ler comprovante (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.visionBody) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "VxS0Y8sp17yI61Ex",
+          "name": "OpenAI account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2
+    },
+    {
+      "id": "16bfaba5-4de2-44c2-bcc7-333dbb29d1c1",
+      "name": "Dados do comprovante",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -560
+      ],
+      "parameters": {
+        "jsCode": "// JSON do modelo de visão → corpo do /api/bot/receipt.\n// Se o download ou a leitura falhou, vai uma leitura vazia e a API pede um print melhor.\nconst m = $('Normalizar mensagem').first().json;\nlet reading = { is_pix_receipt: true };\ntry {\n  const raw = String($input.first().json.choices?.[0]?.message?.content ?? '');\n  const parsed = JSON.parse(raw.replace(/```(json)?/g, '').trim());\n  if (parsed && typeof parsed === 'object') reading = parsed;\n} catch (e) { /* mantém a leitura vazia */ }\n\nreturn [{ json: {\n  instance: m.instance,\n  phone: m.phone,\n  push_name: m.pushName,\n  message_id: m.messageId,\n  reading,\n} }];\n"
+      }
+    },
+    {
+      "id": "46bf5759-20f5-4d14-968d-800f057bd9fe",
+      "name": "Conferir comprovante (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        -560
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.VENHAGENDA_API_URL }}/api/bot/receipt",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.BOT_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "1d49c568-35b6-4d4f-934a-20612bc239a8",
+      "name": "Nota comprovante",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        -860
+      ],
+      "parameters": {
+        "content": "### Comprovante do sinal (PIX manual)\nImagem → modelo de visão lê recebedor, valor, data/hora e ID E2E → `/api/bot/receipt`.\nA API confere com o sinal pendente, recusa ID repetido, confirma o horário e avisa a dona pra conferir no extrato. Se não bater, chama a dona.",
+        "width": 520,
+        "height": 200,
+        "color": 5
+      }
+    },
+    {
+      "id": "3e617c04-af88-45ab-b3b8-e18b94be8a53",
       "name": "É áudio?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -111,7 +300,7 @@
           },
           "conditions": [
             {
-              "id": "045f784d-64d2-406f-8821-0b43e32dcf1a",
+              "id": "22b59299-5135-4d2e-be13-8a9266832c18",
               "leftValue": "={{ $json.isAudio }}",
               "rightValue": true,
               "operator": {
@@ -127,7 +316,7 @@
       }
     },
     {
-      "id": "89a623dc-f633-49de-9f56-d61226810872",
+      "id": "01b9c413-a496-42ce-83bf-b5cbefae86cb",
       "name": "Baixar áudio (UazAPI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -156,7 +345,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "46f6337f-4c93-4f49-878f-e193c6c6b682",
+      "id": "d7535a3a-2a99-4d04-8e08-11154d1ecfdc",
       "name": "Arquivo do áudio",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -179,7 +368,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "e44ee3f4-7521-4c2b-a2c0-459d2f011834",
+      "id": "36ddfe67-9139-4fca-a36b-3e0553204d90",
       "name": "Transcrever (OpenAI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -224,7 +413,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "0d9d4c75-3d63-4630-bb0a-0679a9bfcefb",
+      "id": "797dc0b5-bbb7-4f9c-b407-f95ed4201fa4",
       "name": "Texto do áudio",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -237,7 +426,7 @@
       }
     },
     {
-      "id": "631386ff-3d1b-4ccd-9b4d-a93795c0ff3a",
+      "id": "6d5da491-edb2-4182-b37a-e496300e56da",
       "name": "Áudio falhou",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -250,7 +439,7 @@
       }
     },
     {
-      "id": "1b19d07e-5869-4fc3-b6ab-56e8aa0f5fac",
+      "id": "34c15cef-564d-4685-a89e-bf71cbf2a365",
       "name": "Contexto (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -279,7 +468,7 @@
       }
     },
     {
-      "id": "3ddb96b4-11ab-4d1c-8008-505a6b3f555c",
+      "id": "e9c69637-1faf-4756-a402-7620829ad950",
       "name": "Seguir conversa?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -297,7 +486,7 @@
           },
           "conditions": [
             {
-              "id": "cdf2349b-ce72-4359-b08c-116ce13489c2",
+              "id": "83ab97f8-48ab-4adf-94bb-5540090e2c58",
               "leftValue": "={{ $json.status }}",
               "rightValue": "ok",
               "operator": {
@@ -312,7 +501,7 @@
       }
     },
     {
-      "id": "37adf73f-6676-4f91-b6a2-9a1411a33796",
+      "id": "25be5ce7-4008-4530-9658-f0752a93c410",
       "name": "Fim (duplicada, SAIR, pausada ou sem estúdio)",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
@@ -323,7 +512,7 @@
       "parameters": {}
     },
     {
-      "id": "9afb0a2a-f118-4033-8c41-e94cf39415a9",
+      "id": "d7957259-a261-4451-8484-d07f10afd533",
       "name": "Montar prompt",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -332,11 +521,11 @@
         20
       ],
       "parameters": {
-        "jsCode": "// Monta o prompt do LLM com o contexto que a API devolveu.\n// O LLM só INTERPRETA a mensagem: devolve ação + dados em JSON.\n// Quem confere horário, marca, cancela e cobra sinal é a API (/api/bot/turn).\nconst ctx = $input.first().json;\nconst t = ctx.tenant;\n\nconst services = ctx.services\n  .map(s => `- ${s.slug ?? s.id}: ${s.name} (${s.duration} min, R$ ${s.price})`).join('\\n');\nconst upcoming = ctx.upcoming.length\n  ? ctx.upcoming.map((a, i) => `${i + 1}. id=${a.id} ${a.services} em ${a.date} às ${a.start_time} (${a.status})`).join('\\n')\n  : '(nenhum)';\n\nconst system = [\n  `Você é a assistente de agenda da ${t.name}, um estúdio de beleza. Fale português do Brasil, simpática e curta, com poucos emojis.`,\n  `Hoje é ${ctx.now.weekday}, ${ctx.now.date}, ${ctx.now.time}. Nome da cliente: ${ctx.client.name || 'não informado'}.`,\n  '',\n  'SERVIÇOS (use o código antes dos dois-pontos em data.service):',\n  services,\n  '',\n  'HORÁRIOS JÁ MARCADOS DA CLIENTE:',\n  upcoming,\n  '',\n  'REGRAS DO ESTÚDIO:',\n  t.allow_reschedule ? '- Remarcação é permitida.' : '- NÃO fazemos remarcação. Se pedirem, use action=reschedule (o sistema explica e oferece cancelar).',\n  t.deposit_percent ? `- Para confirmar é cobrado sinal de ${t.deposit_percent}% via PIX, com prazo de ${t.payment_timeout_min} minutos.` : '- Não cobramos sinal.',\n  '',\n  'ESTADO DA CONVERSA: ' + JSON.stringify({ intent: ctx.session.intent, step: ctx.session.step, data: ctx.session.data }),\n  '',\n  'AÇÕES (escolha UMA):',\n  '- respond: dúvida, saudação ou falta informação. Escreva a resposta em \"response\".',\n  '- check_slots: a cliente quer agendar e você sabe o serviço. NÃO invente horários: o sistema busca. Se ela citou um dia, mande data.date (YYYY-MM-DD).',\n  '- create_appointment: a cliente escolheu uma das opções oferecidas (data.option = número) ou disse dia e hora exatos (data.date + data.start_time HH:MM).',\n  '- get_appointments: quer ver os horários marcados.',\n  '- cancel_appointment: quer cancelar. data.option = número da lista ou data.appointment_id.',\n  '- reschedule: quer remarcar. data.option ou data.appointment_id se souber qual.',\n  `- handoff: a cliente quer falar com a ${t.name} / uma pessoa, OU pergunta algo que as ações acima não resolvem (foto de trabalho, preço especial ou desconto, encaixe fora dos horários, reclamação, problema com pagamento ou sinal). Ponha um resumo curto da pergunta em data.question. O sistema avisa a dona e ela responde pessoalmente.`,\n  '',\n  'REGRAS:',\n  '1. Nunca confirme agendamento, preço ou horário por conta própria: use a ação e o sistema responde.',\n  '2. Datas relativas (\"amanhã\", \"sexta\") → converta para YYYY-MM-DD a partir de hoje.',\n  '3. Se a mensagem for \"[áudio não compreendido]\", use respond pedindo para a cliente escrever.',\n  '4. Se o nome da cliente aparecer, coloque em data.client_name.',\n  '',\n  'Responda SÓ com JSON: {\"action\":\"...\",\"response\":\"...\",\"intent\":\"agendar|cancelar|remarcar|duvida|saudacao\",\"step\":\"INIT|WAITING_SERVICE|WAITING_SLOT|WAITING_NAME|WAITING_CONFIRM|DONE\",\"data\":{\"service\":\"\",\"date\":\"\",\"start_time\":\"\",\"option\":null,\"client_name\":\"\",\"appointment_id\":\"\",\"question\":\"\"}}',\n].join('\\n');\n\nconst history = (ctx.session.history ?? [])\n  .filter(m => m && typeof m.content === 'string' && m.content.trim())\n  .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));\n\nreturn [{ json: {\n  ...ctx,\n  llmBody: { model: 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' },\n             messages: [{ role: 'system', content: system }, ...history] },\n} }];"
+        "jsCode": "// Monta o prompt do LLM com o contexto que a API devolveu.\n// O LLM só INTERPRETA a mensagem: devolve ação + dados em JSON.\n// Quem confere horário, marca, cancela e cobra sinal é a API (/api/bot/turn).\nconst ctx = $input.first().json;\nconst t = ctx.tenant;\n\nconst services = ctx.services\n  .map(s => `- ${s.slug ?? s.id}: ${s.name} (${s.duration} min, R$ ${s.price})`).join('\\n');\nconst upcoming = ctx.upcoming.length\n  ? ctx.upcoming.map((a, i) => `${i + 1}. id=${a.id} ${a.services} em ${a.date} às ${a.start_time} (${a.status})`).join('\\n')\n  : '(nenhum)';\n\nconst system = [\n  `Você é a assistente de agenda da ${t.name}, um estúdio de beleza. Fale português do Brasil, simpática e curta, com poucos emojis.`,\n  `Hoje é ${ctx.now.weekday}, ${ctx.now.date}, ${ctx.now.time}. Nome da cliente: ${ctx.client.name || 'não informado'}.`,\n  '',\n  'SERVIÇOS (use o código antes dos dois-pontos em data.service):',\n  services,\n  '',\n  'HORÁRIOS JÁ MARCADOS DA CLIENTE:',\n  upcoming,\n  '',\n  'REGRAS DO ESTÚDIO:',\n  t.allow_reschedule ? '- Remarcação é permitida.' : '- NÃO fazemos remarcação. Se pedirem, use action=reschedule (o sistema explica e oferece cancelar).',\n  t.deposit_percent ? `- Para confirmar é cobrado sinal de ${t.deposit_percent}% via PIX, com prazo de ${t.payment_timeout_min} minutos.` : '- Não cobramos sinal.',\n  t.deposit_percent && t.payment_mode === 'pix_manual'\n    ? '- O PIX do sinal vai direto pra chave da dona. Se a cliente disser que já pagou ou perguntar como confirmar, use respond e peça pra ela mandar o PRINT do comprovante aqui na conversa: o sistema lê e confirma sozinho.'\n    : '',\n  '',\n  'ESTADO DA CONVERSA: ' + JSON.stringify({ intent: ctx.session.intent, step: ctx.session.step, data: ctx.session.data }),\n  '',\n  'AÇÕES (escolha UMA):',\n  '- respond: dúvida, saudação ou falta informação. Escreva a resposta em \"response\".',\n  '- check_slots: a cliente quer agendar e você sabe o serviço. NÃO invente horários: o sistema busca. Se ela citou um dia, mande data.date (YYYY-MM-DD).',\n  '- create_appointment: a cliente escolheu uma das opções oferecidas (data.option = número) ou disse dia e hora exatos (data.date + data.start_time HH:MM).',\n  '- get_appointments: quer ver os horários marcados.',\n  '- cancel_appointment: quer cancelar. data.option = número da lista ou data.appointment_id.',\n  '- reschedule: quer remarcar. data.option ou data.appointment_id se souber qual.',\n  `- handoff: a cliente quer falar com a ${t.name} / uma pessoa, OU pergunta algo que as ações acima não resolvem (foto de trabalho, preço especial ou desconto, encaixe fora dos horários, reclamação, problema com pagamento ou sinal). Ponha um resumo curto da pergunta em data.question. O sistema avisa a dona e ela responde pessoalmente.`,\n  '',\n  'REGRAS:',\n  '1. Nunca confirme agendamento, preço ou horário por conta própria: use a ação e o sistema responde.',\n  '2. Datas relativas (\"amanhã\", \"sexta\") → converta para YYYY-MM-DD a partir de hoje.',\n  '3. Se a mensagem for \"[áudio não compreendido]\", use respond pedindo para a cliente escrever.',\n  '4. Se o nome da cliente aparecer, coloque em data.client_name.',\n  '',\n  'Responda SÓ com JSON: {\"action\":\"...\",\"response\":\"...\",\"intent\":\"agendar|cancelar|remarcar|duvida|saudacao\",\"step\":\"INIT|WAITING_SERVICE|WAITING_SLOT|WAITING_NAME|WAITING_CONFIRM|DONE\",\"data\":{\"service\":\"\",\"date\":\"\",\"start_time\":\"\",\"option\":null,\"client_name\":\"\",\"appointment_id\":\"\",\"question\":\"\"}}',\n].join('\\n');\n\nconst history = (ctx.session.history ?? [])\n  .filter(m => m && typeof m.content === 'string' && m.content.trim())\n  .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));\n\nreturn [{ json: {\n  ...ctx,\n  llmBody: { model: 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' },\n             messages: [{ role: 'system', content: system }, ...history] },\n} }];"
       }
     },
     {
-      "id": "33409416-f3a0-42c9-86a0-b22409d3d899",
+      "id": "e8d6e790-cf83-48b4-9385-d9ae66c545b1",
       "name": "LLM interpreta (OpenAI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -367,7 +556,7 @@
       "maxTries": 2
     },
     {
-      "id": "46a1f5ee-76b5-4a07-a79d-d55d546cdf70",
+      "id": "e1e3fb4b-8a58-4a00-9d8b-5457c00310f0",
       "name": "Ler JSON do LLM",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -380,7 +569,7 @@
       }
     },
     {
-      "id": "dc58dc58-38fe-496d-a19d-ae9146fdddab",
+      "id": "4ef54ad4-e707-4dc2-9d6a-3b8a27c6d127",
       "name": "Executar ação (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -409,7 +598,7 @@
       }
     },
     {
-      "id": "69dc0d5f-1788-4c60-bee0-f03c9a207ec1",
+      "id": "3285947f-dbcc-4e33-ae97-10dba57e625e",
       "name": "Nota API",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -459,7 +648,101 @@
         ],
         [
           {
+            "node": "É imagem?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É imagem?": {
+      "main": [
+        [
+          {
+            "node": "Baixar imagem (UazAPI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "É áudio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar imagem (UazAPI)": {
+      "main": [
+        [
+          {
+            "node": "Arquivo da imagem",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dados do comprovante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Arquivo da imagem": {
+      "main": [
+        [
+          {
+            "node": "Montar leitura",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dados do comprovante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar leitura": {
+      "main": [
+        [
+          {
+            "node": "Ler comprovante (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dados do comprovante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler comprovante (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Dados do comprovante",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dados do comprovante": {
+      "main": [
+        [
+          {
+            "node": "Conferir comprovante (API)",
             "type": "main",
             "index": 0
           }

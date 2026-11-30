@@ -25,7 +25,8 @@ clientAuthRouter.post('/appointments', async (req, res) => {
       a.total_price, a.total_duration,
       t.id AS studio_id, t.name AS studio_name, t.slug AS studio_slug,
       t.allow_reschedule, a.deposit_amount,
-      p.status AS payment_status, p.pix_qr_code
+      p.status AS payment_status, p.pix_qr_code, p.provider AS payment_provider,
+      t.pix_key, t.pix_receiver_name
     FROM appointments a
     LEFT JOIN payments p ON p.appointment_id = a.id
     JOIN customers c ON c.id = a.customer_id
@@ -63,7 +64,11 @@ clientAuthRouter.post('/appointments', async (req, res) => {
       deposit_amount:   Number(r.deposit_amount),
       payment_status:   r.payment_status ?? null,
       // PIX só enquanto ainda dá pra pagar
-      pix_code:         r.status === 'pending' && r.payment_status === 'pending' ? r.pix_qr_code : null,
+      // PIX manual: no lugar do copia e cola vai a chave da dona (+ nome do recebedor)
+      pix_code:         r.status === 'pending' && r.payment_status === 'pending'
+                          ? (r.payment_provider === 'pix_manual' ? r.pix_key : r.pix_qr_code) : null,
+      pix_manual:       r.payment_provider === 'pix_manual',
+      pix_receiver_name: r.payment_provider === 'pix_manual' ? r.pix_receiver_name : null,
     })),
   })
 })

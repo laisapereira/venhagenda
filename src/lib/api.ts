@@ -93,6 +93,8 @@ export const api = {
       req<PaymentStatus>('GET', `/appointments/${id}/payment`, undefined, false),
     cancel: (id: string, reason?: string) =>
       req<{ id: string; status: string }>('PATCH', `/appointments/${id}/cancel`, { reason }),
+    depositPaid: (id: string) =>
+      req<{ id: string; status: string }>('PATCH', `/appointments/${id}/deposit-paid`),
     clientCancel: (id: string, phone: string) =>
       req<{ id: string; status: string }>('PATCH', `/appointments/${id}/client-cancel`, { phone }, false),
     update: (id: string, data: { status?: string; notes?: string }) =>
@@ -231,8 +233,13 @@ export interface ApptCreated {
 }
 
 export interface PixInfo {
+  mode?: 'mercadopago' | 'pix_manual'
+  pix_key?: string | null          // PIX manual: chave da dona
+  receiver_name?: string | null    // PIX manual: nome do recebedor
   amount: number
   pix_code: string | null
+  pix_manual?: boolean
+  pix_receiver_name?: string | null
   pix_qr_base64: string | null
   ticket_url: string | null
   expires_at: string
@@ -244,6 +251,8 @@ export interface PaymentStatus {
   payment_status: string | null
   amount: number | null
   pix_code: string | null
+  pix_manual?: boolean
+  pix_receiver_name?: string | null
   pix_qr_base64: string | null
   ticket_url: string | null
   expires_at: string | null
@@ -270,7 +279,12 @@ export interface StudioConfig {
   allow_reschedule?:  boolean
   deposit_percent?:   number            // 0 = sem sinal
   payment_timeout_min?: number
+  payment_mode?:      'mercadopago' | 'pix_manual'
+  bot_whatsapp?:      string | null     // número do bot (público) — mandar comprovante
   // só em /config/me (painel)
+  pix_key?:           string            // PIX manual: chave do banco da dona
+  pix_receiver_name?: string            // nome como aparece no comprovante
+  pix_bank?:          string            // banco onde recebe (conferido no comprovante)
   mp_access_token?:   string | null     // mascarado: "••••1234"
   mp_webhook_secret?: string | null
   mp_webhook_url?:    string | null
@@ -325,4 +339,6 @@ export interface ClientAppointment {
   deposit_amount?:  number
   payment_status?:  string | null
   pix_code?:        string | null
+  pix_manual?: boolean
+  pix_receiver_name?: string | null
 }

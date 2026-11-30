@@ -38,7 +38,7 @@ flowchart LR
 
 | Arquivo | O que faz |
 |---|---|
-| `venhagenda-bot.json` | Bot de atendimento: webhook da UazAPI → (áudio → texto) → contexto da API → LLM → ação na API. 19 nós (o fluxo antigo tinha 46). |
+| `venhagenda-bot.json` | Bot de atendimento: webhook da UazAPI → (áudio → texto) → contexto da API → LLM → ação na API. **Imagem** → modelo de visão lê o comprovante PIX (recebedor, valor, data/hora, ID E2E) → `/api/bot/receipt`, que confere com o sinal pendente e confirma ou chama a dona. 27 nós (o fluxo antigo tinha 46). |
 | `venhagenda-transmissao-semanal.json` | Segunda 09:00: pede a lista à API (horários livres da semana + recado da dona) e envia uma a uma com intervalo de 8–20 s. A API garante 1 rodada por semana e respeita quem respondeu **SAIR**. |
 | `legacy/` | Fluxos antigos, só como histórico: o bot v5 fazia SQL direto na tabela `studios` (quebrava depois da migration 003); lembrete e resumo usavam Supabase/Evolution e hoje são cron na API. |
 
@@ -46,7 +46,7 @@ flowchart LR
 
 1. **Variáveis do n8n** (já estão no `docker-compose.yaml`): `VENHAGENDA_API_URL`, `BOT_API_KEY`, `UAZAPI_URL` e `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`.
 2. **Importe** os dois JSON (menu ⋯ → Import from file).
-3. **Credenciais:** *OpenAI account* (tipo OpenAI) e *UazAPI token* — tipo **Header Auth** (padrão do n8n, sem pacote extra), com **Name** `token` e **Value** = token da instância UazAPI. Só o nó "Baixar áudio" usa a UazAPI; as respostas saem pela API. Se o n8n não achar a credencial pelo nome ao importar, abra o nó e selecione.
+3. **Credenciais:** *OpenAI account* (tipo OpenAI) e *UazAPI token* — tipo **Header Auth** (padrão do n8n, sem pacote extra), com **Name** `token` e **Value** = token da instância UazAPI. Só os nós "Baixar áudio" e "Baixar imagem" usam a UazAPI; as respostas saem pela API. Se o n8n não achar a credencial pelo nome ao importar, abra o nó e selecione.
 4. **Desative o fluxo antigo** e **ative o novo**. O webhook usa o mesmo caminho do antigo (`…/webhook/uazapi-webhook`), então a URL configurada na UazAPI não muda. O n8n não deixa dois fluxos ativos no mesmo caminho.
 5. Em outra instalação, copie a URL de produção do nó **Webhook UazAPI** e configure no painel da UazAPI. O número e a sessão do WhatsApp continuam os mesmos.
 6. **Confira um payload real** (aba *Executions*) e ajuste o nó **Normalizar mensagem** se algum campo vier com outro nome. Os nomes seguem o fluxo v5, que já recebia mensagens dessa instância.

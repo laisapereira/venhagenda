@@ -1,7 +1,7 @@
 -- venhagenda — Schema PostgreSQL (instalações novas)
 -- Execute: psql "postgresql://user:pass@localhost:5434/evolution" -f server/schema.sql
 -- Em produção: montado em /docker-entrypoint-initdb.d/ para rodar automaticamente
--- Bancos existentes: usar server/migrations/ (001..008), nunca este arquivo.
+-- Bancos existentes: usar server/migrations/ (001..009), nunca este arquivo.
 --
 -- Nomenclatura B2B2C:
 --   tenants   = o B  (a empreendedora/estúdio, dona da agenda)
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   payment_mode       TEXT    NOT NULL DEFAULT 'mercadopago',  -- mercadopago | pix_manual
   pix_key            TEXT,                               -- pix_manual: chave do banco da dona
   pix_receiver_name  TEXT,                               -- pix_manual: nome como sai no comprovante
+  pix_bank           TEXT,                               -- pix_manual: banco onde recebe (opcional, conferido no comprovante)
   mp_access_token_enc   TEXT,                            -- Mercado Pago, cifrado (lib/secrets.ts)
   mp_webhook_secret_enc TEXT,
   broadcast_enabled  BOOLEAN NOT NULL DEFAULT false,     -- transmissão semanal (segunda)

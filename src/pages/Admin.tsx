@@ -50,12 +50,6 @@ function getWeekDates(ref: Date): Date[] {
 // JS getDay(): Sun=0 Mon=1..Sat=6 → ISODOW: Mon=1..Sat=6 Sun=7
 function jsToIsodow(jsDow: number): number { return jsDow === 0 ? 7 : jsDow }
 
-function allTimeSlots(workStart: number, workEnd: number): string[] {
-  const slots: string[] = []
-  for (let m = workStart; m <= workEnd; m += 30) slots.push(hhmm(m))
-  return slots
-}
-
 // ── component ────────────────────────────────────────────────────
 export default function Admin() {
   const navigate = useNavigate()
@@ -118,6 +112,20 @@ export default function Admin() {
     const t = setInterval(() => fetchRef.current(), 30_000)
     return () => clearInterval(t)
   }, [])
+
+  async function markDepositPaid(id: string) {
+    setCancelling(true)
+    try {
+      await api.appointments.depositPaid(id)
+      setAppts(prev => prev.map(a => a.id === id ? { ...a, status: 'confirmed', payment_status: 'approved' } : a))
+      setSelAppt(prev => prev && prev.id === id ? { ...prev, status: 'confirmed', payment_status: 'approved' } : prev)
+      flash('Sinal confirmado — a cliente foi avisada')
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Não foi possível confirmar o sinal')
+    } finally {
+      setCancelling(false)
+    }
+  }
 
   async function cancelAppt(id: string) {
     setCancelling(true)
@@ -337,7 +345,7 @@ export default function Admin() {
       {/* Sheets */}
       {sheet && (
         <Overlay onClose={() => setSheet(null)}>
-          {sheet==='detail' && selAppt && <DetailSheet appt={selAppt} onCancel={cancelAppt} cancelling={cancelling} />}
+          {sheet==='detail' && selAppt && <DetailSheet appt={selAppt} onCancel={cancelAppt} onDepositPaid={markDepositPaid} cancelling={cancelling} />}
           {sheet==='add'    && <AddSheet onBlock={() => setSheet('block')} onNew={() => setSheet('newappt')} />}
           {sheet==='newappt' && <NewApptSheet slug={slug!} services={services} selectedDate={selectedDate} config={config} onConfirm={async () => { await doFetch(); setSheet(null); flash('Agendamento criado!') }} onClose={() => setSheet(null)} />}
           {sheet==='block'  && <BlockSheet defaultDate={selectedDate} config={config} onConfirm={addBlock} />}
@@ -487,7 +495,8 @@ const fldS: CSSProperties = { width: '100%', boxSizing: 'border-box', padding: '
 const lblS: CSSProperties = { display: 'block', fontSize: 11.5, fontWeight: 700, color: T.inkSoft, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 6 }
 
 // ── DetailSheet ──────────────────────────────────────────────────
-function DetailSheet({ appt: a, onCancel, cancelling }: { appt: Appointment; onCancel: (id:string)=>void; cancelling: boolean }) {
+function DetailSheet({ appt: a, onCancel, onDepositPaid, cancelling }: { appt: Appointment; onCancel: (id:string)=>void; onDepositPaid: (id:string)=>void; cancelling: boolean }) {
+  const awaitingDeposit = !!a.deposit_amount && a.payment_status !== 'approved' && a.payment_status !== 'refund_needed' && a.status === 'pending'
   const c = serviceTint(a.service_id)
   return (
     <SheetShell>
@@ -511,7 +520,13 @@ function DetailSheet({ appt: a, onCancel, cancelling }: { appt: Appointment; onC
           <span style={{ fontSize: 13.5, fontWeight: 700, color: T.ink }}>{v}</span>
         </div>
       ))}
-      <a href={`https://wa.me/${a.client_phone}`} target="_blank" rel="noreferrer" style={{ marginTop: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, background: '#25d366', color: '#fff', borderRadius: T.radius, padding: '14px', fontWeight: 700, fontSize: 15, textDecoration: 'none' }}>
+      {awaitingDeposit && (
+        <button onClick={() => { if (window.confirm(`Confirmar que o sinal de ${brl(a.deposit_amount ?? 0)} da ${a.client_name} caiu na sua conta?`)) onDepositPaid(a.id) }}
+          disabled={cancelling} style={{ marginTop: 18, width: '100%', background: T.sage, color: '#fff', border: 'none', borderRadius: T.radius, padding: '14px', fontWeight: 700, fontSize: 15, fontFamily: T.body, cursor: 'pointer' }}>
+          Sinal recebido ✅
+        </button>
+      )}
+      <a href={`https://wa.me/${a.client_phone}`} target="_blank" rel="noreferrer" style={{ marginTop: awaitingDeposit ? 10 : 18, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, background: '#25d366', color: '#fff', borderRadius: T.radius, padding: '14px', fontWeight: 700, fontSize: 15, textDecoration: 'none' }}>
         <Icon name="whatsapp" size={20} color="#fff" sw={1.6} /> Chamar no WhatsApp
       </a>
       <button onClick={() => { if (window.confirm(`Cancelar agendamento de ${a.client_name}?`)) onCancel(a.id) }} disabled={cancelling} style={{ marginTop: 10, width: '100%', background: 'transparent', color: '#c2453b', border: `1.5px solid #e7b3ae`, borderRadius: T.radius, padding: '13px', fontWeight: 700, fontSize: 14.5, fontFamily: T.body, cursor: 'pointer' }}>
@@ -712,7 +727,6 @@ function BlockSheet({ defaultDate, config, onConfirm }: { defaultDate: string; c
   const [start, setStart]         = useState('12:00')
   const [end, setEnd]             = useState('13:00')
   const [reason, setReason]       = useState('Almoço')
-  const times = allTimeSlots(timeMin(config.work_start), timeMin(config.work_end))
 
   function handleStartDate(v: string) {
     setStartDate(v)
@@ -750,15 +764,11 @@ function BlockSheet({ defaultDate, config, onConfirm }: { defaultDate: string; c
       <div style={{ display: 'flex', gap: 10 }}>
         <div style={{ flex: 1 }}>
           <label style={lblS}>Horário início</label>
-          <select value={start} onChange={e => setStart(e.target.value)} style={fldS}>
-            {times.map(tm => <option key={tm} value={tm}>{tm}</option>)}
-          </select>
+          <TimeField value={start} onChange={setStart} label="Horário início" />
         </div>
         <div style={{ flex: 1 }}>
           <label style={lblS}>Horário fim</label>
-          <select value={end} onChange={e => setEnd(e.target.value)} style={fldS}>
-            {times.filter(tm => tm > start).map(tm => <option key={tm} value={tm}>{tm}</option>)}
-          </select>
+          <TimeField value={end} onChange={setEnd} label="Horário fim" />
         </div>
       </div>
 
@@ -837,6 +847,15 @@ function ConfigSection({ title, hint, right, children }: { title: string; hint?:
   )
 }
 
+/** Hora digitável (HH:MM, de 5 em 5 min) — no celular abre o seletor nativo. */
+function TimeField({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+  return (
+    <input type="time" step={300} value={value} aria-label={label} required
+      onChange={e => onChange(e.target.value.slice(0, 5))}
+      style={{ ...fldS, fontVariantNumeric: 'tabular-nums' }} />
+  )
+}
+
 function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: ConfigUpdate) => Promise<void> }) {
   // work_days é ISO (1=seg … 7=dom), igual ao banco e ao available_slots
   const [days,  setDays]  = useState<number[]>(config.work_days)
@@ -854,6 +873,10 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
   const [depositOn, setDepositOn]   = useState((config.deposit_percent ?? 0) > 0)
   const [depositPct, setDepositPct] = useState(config.deposit_percent || 50)
   const [timeout, setTimeoutMin]    = useState(config.payment_timeout_min ?? 30)
+  const [payMode, setPayMode]       = useState<'mercadopago' | 'pix_manual'>(config.payment_mode ?? 'mercadopago')
+  const [pixKey, setPixKey]         = useState(config.pix_key ?? '')
+  const [pixName, setPixName]       = useState(config.pix_receiver_name ?? '')
+  const [pixBank, setPixBank]       = useState(config.pix_bank ?? '')
   const [mpToken, setMpToken]       = useState('')
   const [mpSecret, setMpSecret]     = useState('')
   const [bcOn, setBcOn]             = useState(!!config.broadcast_enabled)
@@ -861,7 +884,6 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
   const [saving, setSaving] = useState(false)
   const [error, setError]   = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-  const times = allTimeSlots(6 * 60, 23 * 60)
   const mpConnected = !!config.mp_access_token
 
   const slug    = getSlug()
@@ -883,8 +905,19 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
 
   async function handleSave() {
     setError(null)
-    if (depositOn && !mpConnected && !mpToken.trim()) {
-      setError('Pra cobrar sinal, cole o Access Token do Mercado Pago.'); return
+    const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/
+    if (!hhmm.test(start) || !hhmm.test(end)) { setError('Preencha os horários de abrir e fechar (ex: 09:00).'); return }
+    if (end <= start) { setError('O horário de fechar tem que ser depois do de abrir.'); return }
+    if (lunchOn) {
+      if (!hhmm.test(lunchStart) || !hhmm.test(lunchEnd)) { setError('Preencha o horário de almoço (ex: 12:00 até 13:00).'); return }
+      if (lunchEnd <= lunchStart) { setError('O fim do almoço tem que ser depois do começo.'); return }
+      if (lunchStart < start || lunchEnd > end) { setError(`O almoço tem que ficar dentro do expediente (${start}–${end}).`); return }
+    }
+    if (depositOn && payMode === 'mercadopago' && !mpConnected && !mpToken.trim()) {
+      setError('Pra cobrar sinal pelo Mercado Pago, cole o Access Token — ou escolha "PIX na minha chave".'); return
+    }
+    if (depositOn && payMode === 'pix_manual' && (!pixKey.trim() || !pixName.trim())) {
+      setError('Pra cobrar sinal na sua chave, preencha a chave PIX e o nome como aparece no comprovante.'); return
     }
     setSaving(true)
     try {
@@ -894,7 +927,8 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
         lunch_start: lunchOn ? lunchStart : null, lunch_end: lunchOn ? lunchEnd : null,
         allow_reschedule: reschedule,
         deposit_percent: depositOn ? depositPct : 0,
-        payment_timeout_min: timeout,
+        payment_timeout_min: payMode === 'mercadopago' ? Math.min(timeout, 30) : timeout,
+        payment_mode: payMode, pix_key: pixKey.trim(), pix_receiver_name: pixName.trim(), pix_bank: pixBank.trim(),
         ...(mpToken.trim() ? { mp_access_token: mpToken.trim() } : {}),
         ...(mpSecret.trim() ? { mp_webhook_secret: mpSecret.trim() } : {}),
         broadcast_enabled: bcOn, broadcast_note: bcNote,
@@ -941,15 +975,11 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
       <div style={{ display: 'flex', gap: 10, marginBottom: 22 }}>
         <div style={{ flex: 1 }}>
           <label style={lblS}>Abre às</label>
-          <select value={start} onChange={e => setStart(e.target.value)} style={fldS}>
-            {times.map(tm => <option key={tm} value={tm}>{tm}</option>)}
-          </select>
+          <TimeField value={start} onChange={setStart} label="Abre às" />
         </div>
         <div style={{ flex: 1 }}>
           <label style={lblS}>Fecha às</label>
-          <select value={end} onChange={e => setEnd(e.target.value)} style={fldS}>
-            {times.filter(tm => tm > start).map(tm => <option key={tm} value={tm}>{tm}</option>)}
-          </select>
+          <TimeField value={end} onChange={setEnd} label="Fecha às" />
         </div>
       </div>
 
@@ -971,15 +1001,11 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
           <div style={{ display: 'flex', gap: 10 }}>
             <div style={{ flex: 1 }}>
               <label style={lblS}>Das</label>
-              <select value={lunchStart} onChange={e => setLunchStart(e.target.value)} style={fldS}>
-                {times.filter(tm => tm >= start && tm < end).map(tm => <option key={tm} value={tm}>{tm}</option>)}
-              </select>
+              <TimeField value={lunchStart} onChange={setLunchStart} label="Almoço das" />
             </div>
             <div style={{ flex: 1 }}>
               <label style={lblS}>Até</label>
-              <select value={lunchEnd} onChange={e => setLunchEnd(e.target.value)} style={fldS}>
-                {times.filter(tm => tm > lunchStart && tm <= end).map(tm => <option key={tm} value={tm}>{tm}</option>)}
-              </select>
+              <TimeField value={lunchEnd} onChange={setLunchEnd} label="Almoço até" />
             </div>
           </div>
         )}
@@ -989,10 +1015,27 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
         hint={reschedule ? 'A cliente troca o horário sozinha (site e WhatsApp).' : 'Desligado: ela só pode cancelar e agendar de novo.'}
         right={<Switch on={reschedule} onChange={setReschedule} label="Permitir remarcação" />} />
 
-      <ConfigSection title="Sinal via PIX" hint="Confirma o horário só depois do pagamento. O dinheiro cai direto na sua conta Mercado Pago."
+      <ConfigSection title="Sinal via PIX" hint="Confirma o horário só depois do pagamento do sinal."
         right={<Switch on={depositOn} onChange={setDepositOn} label="Cobrar sinal" />}>
         {depositOn && (
           <>
+            <label style={lblS}>Como você recebe</label>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+              {([['pix_manual', 'PIX na minha chave'], ['mercadopago', 'Mercado Pago']] as const).map(([m, lbl]) => {
+                const on = payMode === m
+                return (
+                  <button key={m} type="button" aria-pressed={on} onClick={() => {
+                    setPayMode(m)
+                    if (m === 'mercadopago' && timeout > 30) setTimeoutMin(30)
+                  }} style={{
+                    flex: 1, minWidth: 140, padding: '10px 12px', borderRadius: T.radiusSm, cursor: 'pointer', fontFamily: T.body,
+                    fontSize: 13.5, fontWeight: 700, border: `1px solid ${on ? T.primary : T.line}`,
+                    background: on ? T.primarySoft : T.surface, color: on ? T.primary : T.inkSoft,
+                  }}>{lbl}</button>
+                )
+              })}
+            </div>
+
             <div style={{ display: 'flex', gap: 10 }}>
               <div style={{ flex: 1 }}>
                 <label style={lblS}>Valor do sinal</label>
@@ -1003,12 +1046,36 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
               <div style={{ flex: 1 }}>
                 <label style={lblS}>Prazo pra pagar</label>
                 <select value={timeout} onChange={e => setTimeoutMin(Number(e.target.value))} style={fldS}>
-                  {[5, 10, 15, 20, 30].map(m => <option key={m} value={m}>{m} minutos</option>)}
+                  {(payMode === 'mercadopago' ? [5, 10, 15, 20, 30] : [15, 30, 60, 120, 180, 240])
+                    .map(m => <option key={m} value={m}>{m < 60 ? `${m} minutos` : `${m / 60} hora${m > 60 ? 's' : ''}`}</option>)}
                 </select>
               </div>
             </div>
             <p style={hint}>Se não pagar no prazo, o horário é liberado e o bot avisa a cliente.</p>
 
+            {payMode === 'pix_manual' ? (
+              <>
+                <label style={{ ...lblS, marginTop: 16 }}>Sua chave PIX</label>
+                <input value={pixKey} onChange={e => setPixKey(e.target.value.slice(0, 140))}
+                  placeholder="CPF, celular, e-mail ou chave aleatória" style={fldS} />
+                <label style={{ ...lblS, marginTop: 14 }}>Seu nome como aparece no comprovante</label>
+                <input value={pixName} onChange={e => setPixName(e.target.value.slice(0, 120))}
+                  placeholder="Ex: Michelle Correia da Silva" style={fldS} />
+                <label style={{ ...lblS, marginTop: 14 }}>Banco onde você recebe <span style={{ fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>(opcional)</span></label>
+                <input value={pixBank} onChange={e => setPixBank(e.target.value.slice(0, 80))} list="pix-banks"
+                  placeholder="Ex: Nubank" style={fldS} />
+                <datalist id="pix-banks">
+                  {['Nubank', 'Inter', 'PicPay', 'Mercado Pago', 'C6 Bank', 'PagBank', 'Caixa', 'Banco do Brasil', 'Itaú', 'Bradesco', 'Santander', 'Sicoob', 'Sicredi', 'Neon', 'InfinitePay']
+                    .map(b => <option key={b} value={b} />)}
+                </datalist>
+                <p style={hint}>
+                  A cliente faz o PIX e manda o print do comprovante pro WhatsApp do bot. O bot confere seu nome,
+                  o banco e a chave de destino (quando aparecem), o valor, a data e o código da transação
+                  (que não pode ser usado duas vezes) e confirma o horário.
+                  Você recebe um aviso pra conferir no extrato — e pode confirmar na mão pelo agendamento.
+                </p>
+              </>
+            ) : (<>
             <label style={{ ...lblS, marginTop: 16 }}>Access Token do Mercado Pago</label>
             {mpConnected && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, background: T.surfaceAlt, borderRadius: T.radiusSm, padding: '10px 12px', marginBottom: 8, fontSize: 13.5 }}>
@@ -1031,6 +1098,7 @@ function ConfigSheet({ config, onSave }: { config: StudioConfig; onSave: (c: Con
             {config.secrets_enabled === false && (
               <p style={{ ...hint, color: '#8F2A1F' }}>O servidor ainda não tem SECRETS_KEY: o token não pode ser salvo.</p>
             )}
+            </>)}
           </>
         )}
       </ConfigSection>

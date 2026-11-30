@@ -244,9 +244,17 @@ function ApptCard({ appt: a, muted, cancelled: isCancelled, onCancel, cancelling
               <div style={{ fontSize: 13.5, fontWeight: 700, color: T.ink, marginBottom: 6 }}>
                 Falta o sinal de {brl(Number(a.deposit_amount ?? 0))} pra confirmar
               </div>
-              <div style={{ fontSize: 11.5, fontFamily: "monospace", color: T.inkSoft, wordBreak: "break-all", maxHeight: 48, overflow: "hidden" }}>{a.pix_code}</div>
+              {a.pix_manual ? (
+                <div style={{ fontSize: 13.5, color: T.inkSoft, lineHeight: 1.5 }}>
+                  Chave PIX: <strong style={{ color: T.ink, wordBreak: "break-all" }}>{a.pix_code}</strong>
+                  {a.pix_receiver_name && <> · em nome de <strong style={{ color: T.ink }}>{a.pix_receiver_name}</strong></>}
+                  <br />Depois, mande o print do comprovante no WhatsApp da assistente.
+                </div>
+              ) : (
+                <div style={{ fontSize: 11.5, fontFamily: "monospace", color: T.inkSoft, wordBreak: "break-all", maxHeight: 48, overflow: "hidden" }}>{a.pix_code}</div>
+              )}
               <button type="button" onClick={() => navigator.clipboard?.writeText(a.pix_code!)} style={{ marginTop: 8, background: T.primary, color: T.primaryInk, border: "none", borderRadius: 10, padding: "9px 14px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: T.body }}>
-                Copiar código PIX
+                {a.pix_manual ? "Copiar chave PIX" : "Copiar código PIX"}
               </button>
             </div>
           )}

@@ -38,7 +38,7 @@ configRouter.get('/', async (req, res) => {
     payment_mode:     t.payment_mode,
     payment_timeout_min: t.payment_timeout_min,
     // Número do bot: a página manda a cliente enviar o comprovante por lá (PIX manual)
-    bot_whatsapp:     (process.env.BOT_WHATSAPP_NUMBER ?? '').replace(/D/g, '') || null,
+    bot_whatsapp:     (process.env.BOT_WHATSAPP_NUMBER ?? '').replace(/\D/g, '') || null,
   })
 })
 
@@ -48,7 +48,7 @@ configRouter.get('/me', requireAuth, async (req, res) => {
     `SELECT name, slug, work_days, work_start::TEXT, work_end::TEXT, notification_phone,
             lunch_start::TEXT, lunch_end::TEXT, allow_reschedule, deposit_percent, payment_timeout_min,
             mp_access_token_enc, mp_webhook_secret_enc, broadcast_enabled, broadcast_note,
-            payment_mode, pix_key, pix_receiver_name
+            payment_mode, pix_key, pix_receiver_name, pix_bank
      FROM tenants WHERE id = $1`,
     [req.admin!.tenant_id]
   )
@@ -79,6 +79,7 @@ configRouter.get('/me', requireAuth, async (req, res) => {
     payment_mode:        t?.payment_mode ?? 'mercadopago',
     pix_key:             t?.pix_key ?? '',
     pix_receiver_name:   t?.pix_receiver_name ?? '',
+    pix_bank:            t?.pix_bank ?? '',
     // Credenciais nunca voltam inteiras pro navegador
     mp_access_token:     maskSecret(decryptSecret(t?.mp_access_token_enc)),
     mp_webhook_secret:   maskSecret(decryptSecret(t?.mp_webhook_secret_enc)),
@@ -139,6 +140,7 @@ configRouter.patch('/', requireAuth, async (req, res) => {
     }
     if (b.pix_key != null) set('pix_key', String(b.pix_key).trim().slice(0, 140) || null)
     if (b.pix_receiver_name != null) set('pix_receiver_name', String(b.pix_receiver_name).trim().slice(0, 120) || null)
+    if (b.pix_bank != null) set('pix_bank', String(b.pix_bank).trim().slice(0, 80) || null)
     if (b.payment_timeout_min != null) {
       const min = Number(b.payment_timeout_min)
       // Mercado Pago confirma sozinho (prazo curto); no manual depende de comprovante/dona

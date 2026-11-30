@@ -407,6 +407,7 @@ test('lembrete sai 1 dia antes dizendo "amanhã"', async () => {
   await jobs.sendClientReminders()
   const msg = sent.find(m => m.number === '5571999990020')
   assert.ok(msg?.text.includes('é *amanhã*'), msg?.text)
+  assert.ok(msg?.text.startsWith('Oi, Helô!'), 'saudação usa o primeiro nome da cliente')
 })
 
 test('resumo da manhã e fechamento trazem clientes e receita', async () => {
@@ -479,4 +480,107 @@ test('esqueci a senha: código no WhatsApp de avisos, tentativas limitadas, entr
   const burned = await http('POST', '/api/auth/reset-password', { email: 'dona@teste.com', code: code2, newPassword: 'xxxxxx' })
   assert.equal(burned.status, 400)
   assert.match(burned.body.error, /vencido/)
+})
+
+// ── Sinal por PIX manual + comprovante lido pelo n8n ──────────────────────────
+/** "dd/mm/aaaa HH:MM" em BRT, como sai num comprovante de banco. */
+const brNow = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '')
+const E2E = 'E18236120202611291530s0123456789A'
+
+test('PIX manual: reserva com a chave da dona, comprovante confirma, repetido é recusado, dona confirma na mão', async () => {
+  const cfg = await http('PATCH', '/api/config', {
+    deposit_percent: 50, payment_mode: 'pix_manual', payment_timeout_min: 120,
+    pix_key: 'dona@teste.com', pix_receiver_name: 'Michelle Correia da Silva', pix_bank: 'Nubank',
+  }, admin())
+  assert.equal(cfg.status, 204, JSON.stringify(cfg.body))
+  const pub = await http('GET', `/api/config?studio=${SLUG}`)
+  assert.equal(pub.body.payment_mode, 'pix_manual')
+  assert.equal(pub.body.deposit_percent, 50)
+
+  // 1) agendamento pelo site: pendente, com a chave (sem copia e cola)
+  sent.length = 0
+  const r = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'carla souza', client_phone: '71999990040', service_id: 3, date: futureDate(5), start_time: '14:00', created_via: 'website',
+  })
+  assert.equal(r.status, 201, JSON.stringify(r.body))
+  assert.equal(r.body.status, 'pending')
+  assert.equal(r.body.payment.mode, 'pix_manual')
+  assert.equal(r.body.payment.pix_key, 'dona@teste.com')
+  assert.equal(r.body.deposit_amount, 10)                // 50% de R$ 20
+  await new Promise(res => setTimeout(res, 150))
+  const ask = sent.find(m => m.number === '5571999990040')
+  assert.ok(ask?.text.includes('dona@teste.com') && ask.text.includes('comprovante'), ask?.text)
+  assert.ok(ask?.text.startsWith('Oi, Carla!'), 'saudação com o nome')
+
+  // área da cliente mostra a chave
+  const mine = await http('POST', '/api/client/appointments', { phone: '71999990040' })
+  const item = mine.body.appointments.find((a: any) => a.id === r.body.id)
+  assert.equal(item.pix_manual, true)
+  assert.equal(item.pix_code, 'dona@teste.com')
+
+  // 2) imagem que não é comprovante
+  const notReceipt = await bot('/receipt', { instance: 'central', phone: '5571999990040', message_id: 'img-1', reading: { is_pix_receipt: false } })
+  assert.equal(notReceipt.body.status, 'not_receipt')
+
+  // 3) recebedor errado → dona confere
+  sent.length = 0
+  const wrong = await bot('/receipt', { instance: 'central', phone: '5571999990040', message_id: 'img-2',
+    reading: { is_pix_receipt: true, receiver_name: 'Fulana de Tal', amount: '10,00', paid_at: brNow(), e2e_id: 'E00000000202611291530xxxxxxxxxxx' } })
+  assert.equal(wrong.body.status, 'mismatch', JSON.stringify(wrong.body))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Comprovante pra conferir')))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r.body.id])).rows[0].status, 'pending')
+
+  // 3b) nome certo, mas banco e chave de destino de outra pessoa → dona confere
+  sent.length = 0
+  const otherBank = await bot('/receipt', { instance: 'central', phone: '5571999990040', message_id: 'img-2b',
+    reading: { is_pix_receipt: true, receiver_name: 'MICHELLE C S CORREIA', receiver_bank: 'ITAU UNIBANCO S.A.', receiver_key: 'mi****@gmail.com',
+      amount: 10, paid_at: brNow(), e2e_id: 'E11111111202611291530yyyyyyyyyyy' } })
+  assert.equal(otherBank.body.status, 'mismatch', JSON.stringify(otherBank.body))
+  assert.ok(otherBank.body.details.some((d: string) => d.includes('banco de destino')))
+  assert.ok(otherBank.body.details.some((d: string) => d.includes('chave de destino')))
+
+  // 4) sem ID da transação → pede print melhor
+  const blurry = await bot('/receipt', { instance: 'central', phone: '5571999990040', message_id: 'img-3',
+    reading: { is_pix_receipt: true, receiver_name: 'MICHELLE C S CORREIA', amount: 10, paid_at: brNow(), e2e_id: null } })
+  assert.equal(blurry.body.status, 'unreadable')
+
+  // 5) comprovante certo (nome abreviado pelo banco) → confirma e avisa as duas
+  sent.length = 0
+  const ok = await bot('/receipt', { instance: 'central', phone: '5571999990040', message_id: 'img-4',
+    reading: { is_pix_receipt: true, receiver_name: 'MICHELLE C S CORREIA', receiver_bank: 'NU PAGAMENTOS - IP', receiver_key: 'do**@teste.com',
+      amount: 'R$ 10,00', paid_at: brNow(), e2e_id: E2E, payer_name: 'CARLA SOUZA' } })
+  assert.equal(ok.body.status, 'ok', JSON.stringify(ok.body))
+  assert.equal(ok.body.outcome, 'confirmed')
+  await new Promise(res => setTimeout(res, 150))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r.body.id])).rows[0].status, 'confirmed')
+  const pay = (await pool.query('SELECT status, verified_by, receipt_e2e FROM payments WHERE appointment_id = $1', [r.body.id])).rows[0]
+  assert.deepEqual([pay.status, pay.verified_by, pay.receipt_e2e], ['approved', 'receipt', E2E])
+  assert.ok(sent.some(m => m.number === '5571999990040' && m.text.includes('Recebemos seu sinal')))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Confira no extrato')), 'dona é avisada pra conferir')
+
+  // mesmo webhook de novo (mesmo message_id) é ignorado
+  assert.equal((await bot('/receipt', { instance: 'central', phone: '5571999990040', message_id: 'img-4', reading: {} })).body.status, 'duplicate')
+
+  // 6) outra cliente tenta usar o mesmo comprovante
+  const r2 = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Dani', client_phone: '71999990041', service_id: 3, date: futureDate(5), start_time: '15:30', created_via: 'website',
+  })
+  assert.equal(r2.status, 201, JSON.stringify(r2.body))
+  sent.length = 0
+  const reused = await bot('/receipt', { instance: 'central', phone: '5571999990041', message_id: 'img-5',
+    reading: { is_pix_receipt: true, receiver_name: 'Michelle Correia', amount: 10, paid_at: brNow(), e2e_id: E2E.toLowerCase() } })
+  assert.equal(reused.body.status, 'reused', JSON.stringify(reused.body))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Comprovante repetido')))
+
+  // 7) dona viu o PIX no extrato e confirma pelo painel
+  const manual = await http('PATCH', `/api/appointments/${r2.body.id}/deposit-paid`, undefined, admin())
+  assert.equal(manual.status, 200, JSON.stringify(manual.body))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r2.body.id])).rows[0].status, 'confirmed')
+  // sem login de dona não dá
+  assert.equal((await http('PATCH', `/api/appointments/${r2.body.id}/deposit-paid`)).status, 401)
+
+  // Mercado Pago só aceita prazo até 30 min
+  const bad = await http('PATCH', '/api/config', { payment_mode: 'mercadopago', payment_timeout_min: 120 }, admin())
+  assert.equal(bad.status, 400)
+  await http('PATCH', '/api/config', { deposit_percent: 0, payment_mode: 'mercadopago', payment_timeout_min: 30 }, admin())
 })
