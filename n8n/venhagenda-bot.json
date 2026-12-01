@@ -2,7 +2,7 @@
   "name": "venhagenda · bot WhatsApp (híbrido)",
   "nodes": [
     {
-      "id": "693d949f-ec60-420b-9a81-952efee91d99",
+      "id": "0f11a2ef-6836-42c5-86b8-a867015dd7c8",
       "name": "Sobre",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -18,7 +18,7 @@
       }
     },
     {
-      "id": "3af9a65c-88a7-4794-a9ac-a254cfd60696",
+      "id": "0174c92a-54b5-48cb-a4d8-7e4d208c65c3",
       "name": "Webhook UazAPI",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
@@ -32,10 +32,10 @@
         "responseMode": "onReceived",
         "options": {}
       },
-      "webhookId": "822e8189-63d9-48ec-8c97-362266dbbc03"
+      "webhookId": "803eb09c-259f-44c6-9f53-9dd1bf899e9a"
     },
     {
-      "id": "3dc27ab5-fae5-49e4-865a-d5ba8691dff8",
+      "id": "13659f08-5db4-4257-953b-b5a7ae841cf8",
       "name": "Normalizar mensagem",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -44,11 +44,11 @@
         0
       ],
       "parameters": {
-        "jsCode": "// Payload do webhook da UazAPI → formato único.\n// ⚠️ Confirme os nomes dos campos com um payload real da sua instância\n// (aba Executions do n8n) antes de ativar em produção.\nconst body = $input.first().json.body ?? {};\nconst msg  = body.message ?? {};\nconst chat = body.chat ?? {};\n\nconst jid   = String(msg.chatid ?? chat.wa_chatid ?? msg.sender ?? '');\nconst phone = jid.replace(/@.*/, '').replace(/\\D/g, '');\nconst type  = String(msg.messageType ?? msg.type ?? chat.wa_lastMessageType ?? '').toLowerCase();\n\nreturn [{ json: {\n  phone,\n  pushName:  chat.wa_contactName ?? msg.senderName ?? '',\n  text:      String(msg.text ?? msg.content?.text ?? (typeof msg.content === 'string' ? msg.content : '') ?? '').trim(),\n  isAudio:   type.includes('audio') || type.includes('ptt'),\n  // Imagem ou documento (bancos compartilham o comprovante como print ou PDF)\n  isImage:   type.includes('image') || type.includes('document'),\n  mimetype:  msg.content?.mimetype ?? msg.mimetype ?? '',\n  messageId: msg.messageid ?? msg.id ?? null,\n  instance:  body.instanceName ?? body.instance ?? body.owner ?? '',\n  ignore:    Boolean(msg.fromMe || msg.isGroup || chat.wa_isGroup || jid.endsWith('@g.us') || !phone),\n} }];"
+        "jsCode": "// Payload do webhook da UazAPI → formato único.\n// ⚠️ Confirme os nomes dos campos com um payload real da sua instância\n// (aba Executions do n8n) antes de ativar em produção.\nconst body = $input.first().json.body ?? {};\nconst msg  = body.message ?? {};\nconst chat = body.chat ?? {};\n\nconst jid   = String(msg.chatid ?? chat.wa_chatid ?? msg.sender ?? '');\nconst phone = jid.replace(/@.*/, '').replace(/\\D/g, '');\n// UazAPI varia o campo do tipo (messageType, type, mediaType); junta tudo e olha o mimetype também\nconst mime  = String(msg.content?.mimetype ?? msg.mimetype ?? msg.content?.mimeType ?? '').toLowerCase();\nconst type  = [msg.messageType, msg.type, msg.mediaType, msg.content?.mediaType, mime].filter(Boolean).join(' ').toLowerCase();\n\nreturn [{ json: {\n  phone,\n  pushName:  chat.wa_contactName ?? msg.senderName ?? '',\n  text:      String(msg.text ?? msg.content?.text ?? (typeof msg.content === 'string' ? msg.content : '') ?? '').trim(),\n  isAudio:   type.includes('audio') || type.includes('ptt'),\n  // Imagem ou documento (bancos compartilham o comprovante como print ou PDF)\n  isImage:   /image|document|sticker|pdf/.test(type) && !/audio|ptt/.test(type),\n  mimetype:  mime,\n  messageId: msg.messageid ?? msg.id ?? null,\n  instance:  body.instanceName ?? body.instance ?? body.owner ?? '',\n  ignore:    Boolean(msg.fromMe || msg.isGroup || chat.wa_isGroup || jid.endsWith('@g.us') || !phone),\n} }];"
       }
     },
     {
-      "id": "2dbec239-6357-47ba-9ae2-d454de917958",
+      "id": "75fcc67d-fac3-4487-957a-1412e7e88263",
       "name": "Ignorar?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -66,7 +66,7 @@
           },
           "conditions": [
             {
-              "id": "6ce3a546-8a62-406b-898e-4a28b6b690a6",
+              "id": "a0dbd9f5-fa95-4891-8b0e-cb3b287b1974",
               "leftValue": "={{ $json.ignore || (!$json.text && !$json.isAudio && !$json.isImage) }}",
               "rightValue": true,
               "operator": {
@@ -82,7 +82,7 @@
       }
     },
     {
-      "id": "be63ec63-422a-49d3-bc33-23ff300746ed",
+      "id": "edf5b0a9-0852-4ba9-8dcb-b05fdabf5efc",
       "name": "Fim (ignorada)",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
@@ -93,7 +93,7 @@
       "parameters": {}
     },
     {
-      "id": "a3cf5754-e1d4-42b7-abd1-bfd90b2714df",
+      "id": "3314d78b-88a7-422a-a01b-3f9b0de37661",
       "name": "É imagem?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -111,7 +111,7 @@
           },
           "conditions": [
             {
-              "id": "1a56e2f4-aead-4548-ba65-70723b3c54cd",
+              "id": "77279f3a-f170-4d5b-826e-2929a013c1dd",
               "leftValue": "={{ $json.isImage }}",
               "rightValue": true,
               "operator": {
@@ -127,7 +127,7 @@
       }
     },
     {
-      "id": "33ca8677-bb50-4e55-ae91-4eb9b9874452",
+      "id": "adeec67e-f13b-44fc-a27d-9d5d6bb41c21",
       "name": "Baixar arquivo (UazAPI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -156,7 +156,7 @@
       "onError": "continueRegularOutput"
     },
     {
-      "id": "9d907919-51a1-4758-9aaf-524eb9901bc5",
+      "id": "9e9f66e2-3b50-45cc-bf32-9f07a49ace8e",
       "name": "Conferir comprovante (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -185,7 +185,7 @@
       }
     },
     {
-      "id": "824662ad-3d15-4d43-8da0-c4c985aabb83",
+      "id": "22a5279a-9465-485e-abb3-4d292ad97b2a",
       "name": "Nota comprovante",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -201,7 +201,7 @@
       }
     },
     {
-      "id": "eede92ba-517b-433a-94bb-74ec64b9ce3b",
+      "id": "992483db-0968-4eae-b9aa-eb7d651fb2b7",
       "name": "É áudio?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -219,7 +219,7 @@
           },
           "conditions": [
             {
-              "id": "47d1c9d4-3e2a-4f5d-9893-3b554a382f00",
+              "id": "148720a0-d3e5-4444-9657-1e586520daf9",
               "leftValue": "={{ $json.isAudio }}",
               "rightValue": true,
               "operator": {
@@ -235,7 +235,7 @@
       }
     },
     {
-      "id": "7e02f660-5a9e-4329-b595-efd151b07429",
+      "id": "bf731216-314f-44a0-bd1c-ff7413a7d367",
       "name": "Baixar áudio (UazAPI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -264,7 +264,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "b1e3c0a1-f2fe-40f5-8055-28812a795bd9",
+      "id": "43c3da1d-7dbc-4edb-8314-9322905c6c38",
       "name": "Arquivo do áudio",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -287,7 +287,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "17548de2-fa4b-4455-bb83-f62e3d450a66",
+      "id": "4420dae1-2ad5-438a-abf7-5d366e4c4dee",
       "name": "Transcrever (OpenAI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -332,7 +332,7 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "30958062-6549-4342-b311-c3bf69331a8d",
+      "id": "c01e990b-21aa-435a-a7e2-16190e792a6c",
       "name": "Texto do áudio",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -345,7 +345,7 @@
       }
     },
     {
-      "id": "bacaa4ab-b5bf-46d9-a72b-d8cf34a2568e",
+      "id": "80b94389-b550-4da3-a759-2dfdce447c5a",
       "name": "Áudio falhou",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -358,7 +358,7 @@
       }
     },
     {
-      "id": "475a900d-eace-48e9-aaab-e9bf609ac057",
+      "id": "f1f9290a-272a-48ac-865a-0dfb3e85c7fe",
       "name": "Contexto (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -387,7 +387,7 @@
       }
     },
     {
-      "id": "c8a4c0ce-c2cc-4493-b752-693c2b2a129a",
+      "id": "64ef28fe-6df9-44c8-b995-f502166edb89",
       "name": "Seguir conversa?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
@@ -405,7 +405,7 @@
           },
           "conditions": [
             {
-              "id": "cc15d72f-1107-4580-8a61-40024d42ab84",
+              "id": "76367c4f-ca64-418e-9000-49acf2b47cf4",
               "leftValue": "={{ $json.status }}",
               "rightValue": "ok",
               "operator": {
@@ -420,7 +420,7 @@
       }
     },
     {
-      "id": "7094aa8e-375a-4b73-9fc1-645d338ac317",
+      "id": "bd423dc1-77f2-409d-848a-6e8e446aea88",
       "name": "Fim (duplicada, SAIR, pausada ou sem estúdio)",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
@@ -431,7 +431,7 @@
       "parameters": {}
     },
     {
-      "id": "bea66220-82fc-4aac-ba20-3474fe90b0ca",
+      "id": "1ce8b821-c816-43c7-a45b-eea802b97a57",
       "name": "Montar prompt",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -444,7 +444,7 @@
       }
     },
     {
-      "id": "84ba443b-d2c6-4a66-97f8-c53ee8e8f58e",
+      "id": "d6c123ff-fb12-4780-b8da-f4d15486a9c1",
       "name": "LLM interpreta (OpenAI)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -475,7 +475,7 @@
       "maxTries": 2
     },
     {
-      "id": "f5d4e664-80e8-4f45-9043-9e210f827de4",
+      "id": "947be4e9-9db5-4133-9174-72cf033651c5",
       "name": "Ler JSON do LLM",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -488,7 +488,7 @@
       }
     },
     {
-      "id": "59a355de-a240-4a2a-98cf-23b75cee7165",
+      "id": "1b6691f8-c2d8-4d37-a443-7d6e77ebb1a5",
       "name": "Executar ação (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -517,7 +517,7 @@
       }
     },
     {
-      "id": "61bf0f4e-4da4-406e-a50f-10161ef4bf8b",
+      "id": "80f8f938-470f-40ac-95c0-e2e0f7f810fa",
       "name": "Nota API",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
