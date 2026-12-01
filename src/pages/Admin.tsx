@@ -106,6 +106,20 @@ export default function Admin() {
 
   useEffect(() => { doFetch() }, [doFetch])
 
+  // Link de um toque do WhatsApp (?appt=ID): abre o dia e o detalhe desse agendamento
+  useEffect(() => {
+    const apptId = new URLSearchParams(window.location.search).get('appt')
+    if (!apptId) return
+    window.history.replaceState(null, '', window.location.pathname)
+    api.appointments.list({ id: apptId }).then(([a]) => {
+      if (!a) { flash('Esse agendamento não foi encontrado'); return }
+      setSelDate(a.date)
+      setSelAppt(a)
+      setSheet('detail')
+    }).catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const fetchRef = useRef(doFetch)
   useEffect(() => { fetchRef.current = doFetch }, [doFetch])
   useEffect(() => {

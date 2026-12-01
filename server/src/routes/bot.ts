@@ -3,8 +3,9 @@ import { pool } from '../db.js'
 import { botAuth } from '../middleware/auth.js'
 import {
   addDays, cancelByClient, confirmDepositByReceipt, createBooking, depositActive, getTenantSettings,
-  normalizeBRPhone, timeBRT, todayBRT, type ReceiptReading, type TenantSettings,
+  followUpReceipt, normalizeBRPhone, receiptSummary, timeBRT, todayBRT, type ReceiptReading, type TenantSettings,
 } from '../lib/booking.js'
+import { detectReceiptMime, fetchReceiptFile, readReceipt, receiptReaderEnabled } from '../lib/receiptReader.js'
 import { depositRequestText, formatDate, formatPhone, formatPrice, sendText } from '../lib/whatsapp.js'
 
 // Fronteira do híbrido: o n8n cuida do canal e da IA (webhook UazAPI, áudio →
@@ -379,6 +380,7 @@ async function runAction(t: TenantSettings, phone: string, pushName: string, tex
           date: a.date, startTime: a.startTime, depositAmount: a.depositAmount,
           pixCode: result.payment.pixCode ?? undefined, payUntil: result.payment.payUntil,
           pixKey: result.payment.pixKey ?? undefined, pixReceiverName: result.payment.receiverName ?? undefined,
+          appointmentId: a.id,
         }, t.name) }
       }
       const what = s.intent === 'remarcar' ? 'Remarquei' : 'Agendei'
@@ -447,14 +449,14 @@ function rescheduleDisabledText(): string {
 }
 
 // ── POST /api/bot/receipt ─────────────────────────────────────────────────────
-// A cliente mandou uma imagem. O n8n passa a imagem num modelo de visão e manda
-// só o que ele leu: { is_pix_receipt, receiver_name, amount, paid_at, e2e_id, payer_name }.
-// A API confere com o sinal pendente (PIX manual) e confirma, ou chama a dona.
+// A cliente mandou uma imagem ou PDF pro bot. O n8n baixa pela UazAPI e manda só
+// o link (`file_url`); a API lê com o modelo de visão (mesmo leitor da página
+// /pagar/:id), confere com o sinal pendente e confirma, ou chama a dona.
+// Compatível com o fluxo antigo que mandava `reading` já lido pelo n8n.
 botRouter.post('/receipt', async (req, res) => {
   try {
     const { instance = '', push_name = '', message_id } = req.body as Record<string, string>
     const phone = normalizeBRPhone(String(req.body.phone ?? ''))
-    const reading: ReceiptReading = typeof req.body.reading === 'object' && req.body.reading ? req.body.reading : {}
     if (!phone) { res.status(400).json({ error: 'phone é obrigatório.' }); return }
 
     // Estúdio: o do sinal manual em aberto dessa cliente; senão, a resolução de sempre
@@ -468,62 +470,48 @@ botRouter.post('/receipt', async (req, res) => {
     if (!tenantId) { res.json({ status: 'no_tenant' }); return }
     const t = (await getTenantSettings(tenantId))!
 
-    const summary = reading.is_pix_receipt
-      ? `[comprovante] ${reading.amount ?? '?'} · ${reading.receiver_name ?? '?'} · ${reading.paid_at ?? '?'} · E2E ${reading.e2e_id ?? '?'}`
-      : '[imagem]'
+    // Webhook repetido: o mesmo id de mensagem só entra uma vez
     const { rows: inserted } = await pool.query(
       `INSERT INTO messages (tenant_id, phone, direction, kind, body, whatsapp_instance, external_id)
-       VALUES ($1, $2, 'inbound', 'bot', $3, $4, $5)
+       VALUES ($1, $2, 'inbound', 'bot', '[arquivo]', $3, $4)
        ON CONFLICT (whatsapp_instance, external_id) WHERE external_id IS NOT NULL DO NOTHING
-       RETURNING id`, [tenantId, phone, summary, instance || null, message_id || null])
+       RETURNING id`, [tenantId, phone, instance || null, message_id || null])
     if (message_id && !inserted[0]) { res.json({ status: 'duplicate' }); return }
 
     const { rows: cust } = await pool.query('SELECT name FROM customers WHERE phone = $1', [phone])
     const name: string = cust[0]?.name || push_name || ''
     const reply = (text: string) => sendText(phone, text, { tenantId, kind: 'bot', instance: t.instance })
       .catch(err => console.error('[bot/receipt] envio falhou:', err))
-    // Avisa a dona (entra no fechamento das 19h como pergunta do dia), sem pausar o bot
-    const tellOwner = async (title: string, lines: string[]) => {
-      await pool.query(`INSERT INTO handoffs (tenant_id, phone, client_name, question) VALUES ($1, $2, $3, $4)`,
-        [tenantId, phone, name || null, `${title}: ${lines.join('; ')}`.slice(0, 1000)])
-      if (!t.notifPhone) return
-      await sendText(t.notifPhone,
-        `🧾 *${title}*\n👤 ${name || 'Cliente'}\n📱 ${formatPhone(phone)}\n\n${lines.map(l => `• ${l}`).join('\n')}\n\n` +
-        `Confira no extrato. Se o PIX caiu, confirme no painel: abra o agendamento → *Sinal recebido ✅*.\nFalar com ela: https://wa.me/${phone}`,
-        { tenantId, kind: 'notification', instance: t.instance }).catch(err => console.error('[bot/receipt] aviso falhou:', err))
+
+    // Sem sinal manual em aberto: não gasta leitura (pode ser foto de unha, figurinha…)
+    if (!open[0] && !req.body.reading) {
+      const first = t.name.split(/\s+/)[0]
+      await reply(`Recebi sua imagem 📷 Se quiser falar com a ${t.name} sobre ela, é só escrever "falar com a ${first}".`)
+      res.json({ status: 'no_pending' }); return
     }
+
+    let reading: ReceiptReading
+    if (typeof req.body.reading === 'object' && req.body.reading) {
+      reading = req.body.reading
+    } else if (!receiptReaderEnabled()) {
+      await reply(`Recebi! 🙏 Vou passar pra ${t.name} conferir o comprovante e confirmar seu horário.`)
+      res.json({ status: 'reader_disabled' }); return
+    } else {
+      try {
+        const { buf, mime } = await fetchReceiptFile(String(req.body.file_url ?? ''))
+        const kind = detectReceiptMime(buf, req.body.mimetype ?? mime)
+        reading = kind ? await readReceipt(buf, kind) : { is_pix_receipt: false }
+      } catch (err) {
+        console.error('[bot/receipt] leitura falhou:', err)
+        reading = { is_pix_receipt: true }   // vira "ilegível": a cliente manda de novo
+      }
+    }
+    await pool.query('UPDATE messages SET body = $2 WHERE id = $1', [inserted[0]?.id, receiptSummary(reading)]).catch(() => {})
 
     const result = await confirmDepositByReceipt(tenantId, phone, reading)
-    if (result.ok) {
-      // settleDeposit já avisou a cliente (confirmado) e a dona (com o ID pra conferir)
-      if (result.outcome === 'already') await reply('Esse sinal já está confirmado ✅ Te espero no dia! 💅')
-      if (result.outcome === 'late_conflict') {
-        await reply(`Recebi seu comprovante 🙏 mas o prazo do sinal tinha passado e o horário já foi ocupado 😕 Avisei a ${t.name}: ela vai te chamar pra combinar outro horário ou devolver o PIX.`)
-      }
-      res.json({ status: 'ok', outcome: result.outcome }); return
-    }
-
-    switch (result.reason) {
-      case 'not_receipt':
-        await reply(`Recebi sua imagem! 📷 Por aqui eu só consigo ler *comprovante de PIX* do sinal. Se quiser falar com a ${t.name}, é só pedir.`)
-        break
-      case 'no_pending':
-        await reply(`Recebi o comprovante 🙏 mas não achei nenhum horário seu aguardando sinal aqui. Passei pra ${t.name} conferir.`)
-        await tellOwner('Comprovante sem sinal pendente', [summary])
-        break
-      case 'unreadable':
-        await reply(`Não consegui ler direito o comprovante 😅 (${result.details.join(', ')}).\n\nManda um *print* da tela do comprovante, que mostre o valor, a data e o *ID da transação* 🙏`)
-        break
-      case 'reused':
-        await reply('Esse comprovante já foi usado em outro agendamento 🤔 Se foi engano, manda o comprovante do PIX desse horário.')
-        await tellOwner('Comprovante repetido', [summary, 'esse ID de transação já confirmou outro sinal'])
-        break
-      case 'mismatch':
-        await reply(`Hmm, algo não bateu no comprovante: ${result.details.join('; ')}. Passei pra ${t.name} conferir — assim que ela ver o PIX, seu horário é confirmado 💅`)
-        await tellOwner('Comprovante pra conferir', [...result.details, summary])
-        break
-    }
-    res.json({ status: result.reason, details: result.details })
+    const message = await followUpReceipt(t, phone, name, result, reading)
+    if (message) await reply(message)   // confirmado: settleDeposit já avisou as duas
+    res.json(result.ok ? { status: 'ok', outcome: result.outcome } : { status: result.reason, details: result.details })
   } catch (err) {
     console.error('[bot/receipt]', err)
     res.status(500).json({ error: 'Erro interno.' })

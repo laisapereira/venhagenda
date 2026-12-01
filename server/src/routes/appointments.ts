@@ -3,7 +3,11 @@ import { pool } from '../db.js'
 import { requireAuth, optionalAdmin } from '../middleware/auth.js'
 import { resolveTenant } from '../utils.js'
 import { notifyAppt } from '../lib/whatsapp.js'
-import { createBooking, cancelByClient, confirmDepositByOwner, type CreatedVia } from '../lib/booking.js'
+import {
+  createBooking, cancelByClient, confirmDepositByOwner, confirmDepositByReceipt, followUpReceipt,
+  getTenantSettings, timeBRT, type CreatedVia,
+} from '../lib/booking.js'
+import { MAX_RECEIPT_BYTES, detectReceiptMime, readReceipt, receiptReaderEnabled } from '../lib/receiptReader.js'
 
 export const appointmentsRouter = Router()
 
@@ -29,7 +33,7 @@ async function tenantMeta(tenantId: number): Promise<{
 
 // GET /api/appointments — admin, scoped to tenant
 appointmentsRouter.get('/', requireAuth, async (req, res) => {
-  const { start, end, status, phone } = req.query as Record<string, string>
+  const { start, end, status, phone, id } = req.query as Record<string, string>
   const tenantId = req.admin!.tenant_id
 
   let sql = `
@@ -52,6 +56,11 @@ appointmentsRouter.get('/', requireAuth, async (req, res) => {
   `
   const params: unknown[] = [tenantId]
 
+  // ?id= : link de um toque do WhatsApp da dona abre direto esse agendamento
+  if (id) {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) { res.json({ appointments: [] }); return }
+    params.push(id); sql += ` AND a.id = $${params.length}`
+  }
   if (phone) { params.push(phone.replace(/\D/g,'')); sql += ` AND c.phone LIKE '%' || $${params.length}` }
   if (start) { params.push(start); sql += ` AND a.date >= $${params.length}` }
   if (end)   { params.push(end);   sql += ` AND a.date <= $${params.length}` }
@@ -186,14 +195,24 @@ appointmentsRouter.get('/:id/payment', async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) { res.status(404).json({ error: 'Não encontrado.' }); return }
   const { rows } = await pool.query(
     `SELECT a.status AS appointment_status, p.status, p.amount, p.pix_qr_code, p.pix_qr_base64,
-            p.ticket_url, p.expires_at, p.provider, t.pix_key, t.pix_receiver_name
+            p.ticket_url, p.expires_at, p.provider, t.pix_key, t.pix_receiver_name,
+            t.name AS studio_name, t.slug AS studio_slug, a.date::TEXT AS date,
+            LEFT(a.start_time::TEXT, 5) AS start_time, a.total_price, c.name AS client_name,
+            (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
+               FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS services
      FROM appointments a
      JOIN tenants t ON t.id = a.tenant_id
+     JOIN customers c ON c.id = a.customer_id
      LEFT JOIN payments p ON p.appointment_id = a.id
      WHERE a.id = $1`, [req.params.id])
   if (!rows[0]) { res.status(404).json({ error: 'Não encontrado.' }); return }
   const r = rows[0]
   res.json({
+    // Dados pra página /pagar/:id (sem telefone: o link é tudo que ela precisa)
+    studio_name: r.studio_name, studio_slug: r.studio_slug,
+    client_first_name: String(r.client_name ?? '').trim().split(/\s+/)[0] || null,
+    services: r.services, date: r.date, start_time: r.start_time, total_price: Number(r.total_price),
+    pay_until: r.expires_at ? timeBRT(new Date(r.expires_at)) : null,
     appointment_status: r.appointment_status,
     payment_status: r.status ?? null,
     amount: r.amount != null ? Number(r.amount) : null,
@@ -203,6 +222,44 @@ appointmentsRouter.get('/:id/payment', async (req, res) => {
     pix_key: r.provider === 'pix_manual' ? r.pix_key : null,
     receiver_name: r.provider === 'pix_manual' ? r.pix_receiver_name : null,
   })
+})
+
+// POST /api/appointments/:id/receipt — público (id é UUID). A cliente anexa o
+// comprovante (print ou PDF, em base64) na página /pagar/:id; a API lê, confere
+// e confirma na hora. Mesma conferência do bot.
+appointmentsRouter.post('/:id/receipt', async (req, res) => {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) { res.status(404).json({ error: 'Não encontrado.' }); return }
+  try {
+    const { rows } = await pool.query(
+      `SELECT a.tenant_id, c.phone, c.name FROM appointments a JOIN customers c ON c.id = a.customer_id WHERE a.id = $1`,
+      [req.params.id])
+    if (!rows[0]) { res.status(404).json({ error: 'Não encontrado.' }); return }
+    if (!receiptReaderEnabled()) {
+      res.status(503).json({ error: 'A leitura automática está indisponível agora. Mande o comprovante pra dona do estúdio.' }); return
+    }
+
+    const b64 = String(req.body?.file_base64 ?? '').replace(/^data:[^,]*,/, '')
+    const buf = Buffer.from(b64, 'base64')
+    if (!buf.length) { res.status(400).json({ error: 'Anexe o comprovante.' }); return }
+    if (buf.length > MAX_RECEIPT_BYTES) { res.status(413).json({ error: 'Arquivo grande demais (máx. 6 MB). Mande um print.' }); return }
+    const mime = detectReceiptMime(buf, req.body?.mime)
+    if (!mime) { res.status(415).json({ error: 'Mande uma imagem (print/foto) ou o PDF do comprovante.' }); return }
+
+    const settings = (await getTenantSettings(rows[0].tenant_id))!
+    const reading = await readReceipt(buf, mime)
+    const result = await confirmDepositByReceipt(settings.id, rows[0].phone, reading, req.params.id)
+    const message = await followUpReceipt(settings, rows[0].phone, rows[0].name ?? '', result, reading)
+    const confirmed = result.ok && (result.outcome === 'confirmed' || result.outcome === 'confirmed_late' || result.outcome === 'already')
+    res.json({
+      status: result.ok ? result.outcome : result.reason,
+      confirmed,
+      message: message ?? (confirmed ? 'Sinal confirmado! Seu horário está garantido ✅' : null),
+      details: result.ok ? [] : result.details,
+    })
+  } catch (err) {
+    console.error('[appointments/receipt]', err)
+    res.status(502).json({ error: 'Não consegui ler o comprovante agora. Tente de novo em instantes ou mande pra dona do estúdio.' })
+  }
 })
 
 // PATCH /api/appointments/:id/deposit-paid — a dona confirma o sinal no painel

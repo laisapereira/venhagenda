@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg'
 import { pool } from '../db.js'
 import { decryptSecret } from './secrets.js'
 import { cancelPayment, createPixPayment, getPayment, type MpPayment } from './mercadopago.js'
-import { notifyAppt, notifyClient, type ApptInfo, type SendMeta } from './whatsapp.js'
+import { formatPhone, notifyAppt, notifyClient, ownerApptLink, sendText, type ApptInfo, type SendMeta } from './whatsapp.js'
 
 // Regras de agendamento num lugar só — usadas pelo site (/book), painel, API
 // pública e pelo bot (/api/bot/turn). O LLM do n8n nunca marca horário: ele só
@@ -311,7 +311,7 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
   // Avisos (assíncronos). Pelo bot, a própria resposta da conversa já é a confirmação.
   const info: ApptInfo = {
     clientName, clientPhone: phone, serviceName: serviceNames, totalPrice,
-    date: input.date, startTime, endTime, depositAmount: depositAmount || undefined,
+    date: input.date, startTime, endTime, depositAmount: depositAmount || undefined, appointmentId: apptId,
     ...(oldAppt ? { oldDate: oldAppt.date, oldStartTime: oldAppt.start_time.slice(0, 5) } : {}),
     ...(payment ? {
       pixCode: payment.pixCode ?? undefined, payUntil: payment.payUntil,
@@ -330,10 +330,18 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
       notifyClient(input.rescheduleId ? 'rescheduled' : 'confirmed', info, phone, settings.name, settings.notifPhone, settings.slug, meta)
         .catch(err => console.error('[whatsapp] notify client failed:', err))
     }
-  } else if (notifyClientToo) {
-    // Pendente: a dona só é avisada quando o sinal cair (evita ruído)
-    notifyClient('deposit_requested', info, phone, settings.name, settings.notifPhone, settings.slug, meta)
-      .catch(err => console.error('[whatsapp] notify deposit failed:', err))
+  } else {
+    // Pendente. Mercado Pago: a dona só é avisada quando o sinal cair (evita ruído).
+    // PIX manual: a cliente pode mandar o comprovante pra ela mesma — então a dona já
+    // recebe a reserva com o link de um toque pra confirmar quando vir o PIX no extrato.
+    if (payment?.mode === 'pix_manual' && settings.notifPhone) {
+      notifyAppt('deposit_pending', info, settings.notifPhone, settings.slug, meta)
+        .catch(err => console.error('[whatsapp] notify deposit_pending failed:', err))
+    }
+    if (notifyClientToo) {
+      notifyClient('deposit_requested', info, phone, settings.name, settings.notifPhone, settings.slug, meta)
+        .catch(err => console.error('[whatsapp] notify deposit failed:', err))
+    }
   }
 
   return { ok: true, appointment, payment }
@@ -439,7 +447,7 @@ async function settleDeposit(input: SettleInput): Promise<PaymentOutcome> {
     const info: ApptInfo = {
       clientName: row.client_name, clientPhone: row.client_phone, serviceName: row.service_names,
       totalPrice: Number(row.total_price), date: row.date, startTime: row.start_time.slice(0, 5),
-      endTime: row.end_time.slice(0, 5), depositAmount: Number(row.amount),
+      endTime: row.end_time.slice(0, 5), depositAmount: Number(row.amount), appointmentId: row.appointment_id,
       depositProof: input.verifiedBy === 'receipt' ? `comprovante · ID ${input.receipt?.e2e ?? '?'}`
         : input.verifiedBy === 'owner' ? 'confirmado por você' : undefined,
     }
@@ -588,16 +596,20 @@ function parseBRDateTime(v: string | null | undefined): Date | null {
 
 export type ReceiptResult =
   | { ok: true; outcome: PaymentOutcome; amount: number; appointment: { date: string; startTime: string; services: string } }
-  | { ok: false; reason: 'not_receipt' | 'no_pending' | 'mismatch' | 'reused' | 'unreadable'; details: string[] }
+  | { ok: false; reason: 'not_receipt' | 'no_pending' | 'mismatch' | 'reused' | 'unreadable'; details: string[]; appointmentId?: string }
 
-export async function confirmDepositByReceipt(tenantId: number, phone: string, reading: ReceiptReading): Promise<ReceiptResult> {
+/**
+ * Confere o comprovante lido e confirma o sinal. `appointmentId` restringe a um
+ * agendamento (página /pagar/:id); sem ele, vale a cobrança manual mais recente da cliente (bot).
+ */
+export async function confirmDepositByReceipt(tenantId: number, phone: string, reading: ReceiptReading, appointmentId?: string): Promise<ReceiptResult> {
   if (!reading.is_pix_receipt) return { ok: false, reason: 'not_receipt', details: [] }
   const settings = await getTenantSettings(tenantId)
   if (!settings) return { ok: false, reason: 'no_pending', details: [] }
 
   // Cobrança manual dessa cliente ainda aberta (ou vencida há pouco: pagou atrasado)
   const { rows } = await pool.query(
-    `SELECT p.id, p.amount, p.created_at, p.status, a.date::TEXT AS date, LEFT(a.start_time::TEXT, 5) AS start_time,
+    `SELECT p.id, p.amount, p.created_at, p.status, a.id AS appointment_id, a.date::TEXT AS date, LEFT(a.start_time::TEXT, 5) AS start_time,
             (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
                FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS services
      FROM payments p
@@ -605,8 +617,9 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
      JOIN customers    c ON c.id = a.customer_id
      WHERE p.tenant_id = $1 AND c.phone = $2 AND p.provider = 'pix_manual'
        AND p.status IN ('pending', 'expired') AND a.date >= $3
+       AND ($4 = '' OR a.id::TEXT = $4)
      ORDER BY (p.status = 'pending') DESC, p.created_at DESC
-     LIMIT 1`, [tenantId, normalizeBRPhone(phone), todayBRT()])
+     LIMIT 1`, [tenantId, normalizeBRPhone(phone), todayBRT(), appointmentId ?? ''])
   const pay = rows[0]
   if (!pay) return { ok: false, reason: 'no_pending', details: [] }
 
@@ -637,7 +650,7 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
   }
   if (details.length) {
     const unreadable = details.every(d => d.includes('legível'))
-    return { ok: false, reason: unreadable ? 'unreadable' : 'mismatch', details }
+    return { ok: false, reason: unreadable ? 'unreadable' : 'mismatch', details, appointmentId: pay.appointment_id }
   }
 
   const outcome = await settleDeposit({
@@ -645,12 +658,64 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
     paidAt: paidAt!.toISOString(),
     receipt: { e2e, payer: reading.payer_name ?? null, amount: amount!, paidAt: paidAt!.toISOString() },
   })
-  if (outcome === 'receipt_reused') return { ok: false, reason: 'reused', details: ['esse comprovante já foi usado'] }
-  if (outcome === 'amount_mismatch') return { ok: false, reason: 'mismatch', details: ['valor menor que o sinal'] }
+  if (outcome === 'receipt_reused') return { ok: false, reason: 'reused', details: ['esse comprovante já foi usado'], appointmentId: pay.appointment_id }
+  if (outcome === 'amount_mismatch') return { ok: false, reason: 'mismatch', details: ['valor menor que o sinal'], appointmentId: pay.appointment_id }
   return { ok: true, outcome, amount: amount!, appointment: { date: pay.date, startTime: pay.start_time, services: pay.services } }
 }
 
 const formatBRL = (n: number) => `R$ ${n.toFixed(2).replace('.', ',')}`
+
+/** Uma linha pro histórico/aviso com o que foi lido do comprovante. */
+export function receiptSummary(r: ReceiptReading): string {
+  return r.is_pix_receipt
+    ? `[comprovante] ${r.amount ?? '?'} · ${r.receiver_name ?? '?'}${r.receiver_bank ? ` (${r.receiver_bank})` : ''} · ${r.paid_at ?? '?'} · E2E ${r.e2e_id ?? '?'}`
+    : '[arquivo que não é comprovante]'
+}
+
+/**
+ * Depois da conferência: o texto pra cliente (WhatsApp ou tela) e, quando precisa,
+ * o aviso pra dona (vira pergunta do dia em `handoffs`, sem pausar o bot).
+ * Confirmado não gera texto aqui: settleDeposit já avisou as duas.
+ */
+export async function followUpReceipt(
+  t: TenantSettings, phone: string, clientName: string, result: ReceiptResult, reading: ReceiptReading,
+): Promise<string | null> {
+  const summary = receiptSummary(reading)
+  const tellOwner = async (title: string, lines: string[]) => {
+    await pool.query(`INSERT INTO handoffs (tenant_id, phone, client_name, question) VALUES ($1, $2, $3, $4)`,
+      [t.id, phone, clientName || null, `${title}: ${lines.join('; ')}`.slice(0, 1000)])
+    if (!t.notifPhone) return
+    const link = ownerApptLink(t.slug, result.ok ? undefined : result.appointmentId)
+    await sendText(t.notifPhone,
+      `🧾 *${title}*\n👤 ${clientName || 'Cliente'}\n📱 ${formatPhone(phone)}\n\n${lines.map(l => `• ${l}`).join('\n')}\n\n` +
+      `Confira no extrato. Se o PIX caiu, confirme: abra o agendamento → *Sinal recebido ✅*.` +
+      (link ? `\n👉 ${link}` : '') + `\nFalar com ela: https://wa.me/${phone}`,
+      { tenantId: t.id, kind: 'notification', instance: t.instance }).catch(err => console.error('[receipt] aviso à dona falhou:', err))
+  }
+
+  if (result.ok) {
+    if (result.outcome === 'already') return 'Esse sinal já está confirmado ✅ Te espero no dia! 💅'
+    if (result.outcome === 'late_conflict') {
+      return `Recebi seu comprovante 🙏 mas o prazo do sinal tinha passado e o horário já foi ocupado 😕 Avisei a ${t.name}: ela vai te chamar pra combinar outro horário ou devolver o PIX.`
+    }
+    return null
+  }
+  switch (result.reason) {
+    case 'not_receipt':
+      return `Isso não parece um *comprovante de PIX* 🤔 Manda o print ou o PDF do comprovante do sinal. Se quiser falar com a ${t.name}, é só pedir.`
+    case 'no_pending':
+      await tellOwner('Comprovante sem sinal pendente', [summary])
+      return `Recebi o comprovante 🙏 mas não achei nenhum horário seu aguardando sinal aqui. Passei pra ${t.name} conferir.`
+    case 'unreadable':
+      return `Não consegui ler direito o comprovante 😅 (${result.details.join(', ')}). Manda um *print* da tela do comprovante ou o *PDF*, mostrando o valor, a data e o *ID da transação* 🙏`
+    case 'reused':
+      await tellOwner('Comprovante repetido', [summary, 'esse ID de transação já confirmou outro sinal'])
+      return 'Esse comprovante já foi usado em outro agendamento 🤔 Se foi engano, manda o comprovante do PIX desse horário.'
+    case 'mismatch':
+      await tellOwner('Comprovante pra conferir', [...result.details, summary])
+      return `Hmm, algo não bateu no comprovante: ${result.details.join('; ')}. Passei pra ${t.name} conferir — assim que ela ver o PIX, seu horário é confirmado 💅`
+  }
+}
 
 // ── prazo do sinal vencido (cron a cada minuto) ───────────────────────────────
 

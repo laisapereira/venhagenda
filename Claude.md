@@ -82,9 +82,12 @@ Cada estúdio pode editar/adicionar serviços depois via `/:slug/admin/services`
 
 ### Sinal por PIX manual + comprovante (migration 008)
 - Pra quem não usa Mercado Pago: `tenants.payment_mode = 'pix_manual'` + `pix_key` + `pix_receiver_name` (nome como aparece no comprovante). Prazo pode ir até 240 min (MP: 5–30). Configurável no painel (⚙️ → Sinal via PIX → "PIX na minha chave").
-- A cliente recebe a chave (site, WhatsApp, área da cliente) e manda o **print do comprovante** pro bot. O n8n passa a imagem num modelo de visão, que só **lê** `{is_pix_receipt, receiver_name, amount, paid_at, e2e_id, payer_name}`; `POST /api/bot/receipt` → `confirmDepositByReceipt` confere valor ≥ sinal, recebedor (1º nome + outro nome/inicial — bancos abreviam), data entre a reserva e agora, e o **ID E2E único** (`idx_payments_receipt_e2e`, vale entre estúdios). Desde a migration 009 também confere, **quando aparecem no comprovante**, o banco de destino (`tenants.pix_bank`, opcional; `bankMatches` entende "Nubank" ≈ "NU PAGAMENTOS - IP") e a chave de destino, mesmo mascarada (`keyMatches`: "•••.456.789-••", "mi****@icloud.com").
+- **Caminho principal: link `/pagar/:id`** (vai no WhatsApp da cliente e é a tela de depois do agendamento no site): contador, chave PIX e **"Anexar comprovante"** (print ou PDF, base64 → `POST /api/appointments/:id/receipt`, público pelo UUID, rate limit 8/10 min). Confirma na hora na tela.
+- Pelo WhatsApp também funciona: quem responde o bot com imagem/PDF → o n8n só baixa pela UazAPI e manda `file_url` pra `POST /api/bot/receipt`. Sem sinal manual em aberto, a API nem lê (foto qualquer).
+- A leitura é **na API** (`server/src/lib/receiptReader.ts`, `OPENAI_API_KEY`, gpt-4o-mini; PDF vai como `file`, imagem como `image_url`): o modelo só **lê** `{is_pix_receipt, receiver_name, receiver_bank, receiver_key, amount, paid_at, e2e_id, payer_name}`. `confirmDepositByReceipt` (com `appointmentId` opcional) confere valor ≥ sinal, recebedor (1º nome + outro nome/inicial — bancos abreviam), data entre a reserva e agora, e o **ID E2E único** (`idx_payments_receipt_e2e`, vale entre estúdios). Desde a migration 009 também confere, **quando aparecem no comprovante**, o banco de destino (`tenants.pix_bank`, opcional; `bankMatches` entende "Nubank" ≈ "NU PAGAMENTOS - IP") e a chave de destino, mesmo mascarada (`keyMatches`: "•••.456.789-••", "mi****@icloud.com").
 - Bateu: `settleDeposit` confirma, avisa a cliente e a dona (com o ID, pedindo pra conferir no extrato — sem API do banco não dá pra provar que caiu). Não bateu / repetido / sem sinal pendente: avisa a dona (entra em `handoffs`, sem pausar o bot). Ilegível: pede print melhor.
-- A dona também confirma na mão: botão "Sinal recebido ✅" no detalhe do agendamento → `PATCH /api/appointments/:id/deposit-paid`.
+- Pós-conferência é um lugar só (`followUpReceipt`): texto pra cliente + aviso pra dona quando não bate.
+- **A cliente costuma mandar o comprovante pra própria manicure** — por isso, no PIX manual, a dona recebe na hora da reserva o aviso "⏳ Reserva aguardando sinal" com link de um toque `/:slug/admin?appt=ID` (abre o detalhe; se precisar logar, volta pro link) → botão "Sinal recebido ✅" → `PATCH /api/appointments/:id/deposit-paid`.
 
 ### Remarcação
 - `tenants.allow_reschedule` (**default false**). Desligado: API recusa `reschedule_id` (403), o bot oferece cancelar, e o site/área da cliente escondem "Remarcar". Sinal já pago acompanha o horário remarcado.
@@ -227,6 +230,7 @@ SECRETS_KEY=          # cifra credenciais Mercado Pago dos estúdios
 API_PUBLIC_URL=       # URL pública da API (notification_url do PIX)
 BOT_WHATSAPP_NUMBER=  # número do bot (link wa.me no painel)
 BOT_DEFAULT_TENANT=   # slug do estúdio de quem escreve pro bot sem pista (piloto)
+OPENAI_API_KEY=       # lê o comprovante do sinal PIX manual (imagem ou PDF); opcionais: OPENAI_API_URL (testes), OPENAI_RECEIPT_MODEL
 # opcionais: MP_API_URL (testes), MP_PAYER_EMAIL_DOMAIN, DEMO_TENANT_IDS, DISABLE_CRON=1
 
 # n8n (docker-compose): VENHAGENDA_API_URL, BOT_API_KEY, UAZAPI_URL, N8N_BLOCK_ENV_ACCESS_IN_NODE=false

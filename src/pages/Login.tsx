@@ -21,7 +21,10 @@ export default function Login() {
       localStorage.setItem("token", token);
       // Claim é tenant_slug desde a migration 003; studio_slug = tokens antigos
       const payload = JSON.parse(atob(token.split('.')[1]))
-      navigate(`/${payload.tenant_slug ?? payload.studio_slug}/admin`);
+      const home = `/${payload.tenant_slug ?? payload.studio_slug}/admin`;
+      let next: string | null = null;
+      try { next = sessionStorage.getItem("afterLogin"); sessionStorage.removeItem("afterLogin"); } catch { /* sem storage */ }
+      navigate(next && next.startsWith(home) ? next : home);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Credenciais incorretas");
     } finally {

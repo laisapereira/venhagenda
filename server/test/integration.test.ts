@@ -18,6 +18,8 @@ if (!DB) throw new Error('Defina TEST_DATABASE_URL (banco descartável) para rod
 // ── fakes: Mercado Pago + UazAPI ──────────────────────────────────────────────
 const sent: { number: string; text: string }[] = []
 const mpPayments = new Map<string, any>()
+let nextReading: Record<string, unknown> = { is_pix_receipt: false }
+const visionCalls: any[] = []
 let mpSeq = 1000
 const fake: Server = createServer((req, res) => {
   let raw = ''
@@ -27,6 +29,15 @@ const fake: Server = createServer((req, res) => {
     const json = (code: number, data: unknown) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
     const url = req.url ?? ''
     if (req.method === 'POST' && url === '/send/text') { sent.push(body); return json(200, { id: `msg-${sent.length}` }) }
+    // OpenAI falsa: devolve a leitura combinada no teste e guarda o que recebeu
+    if (req.method === 'POST' && url === '/v1/chat/completions') {
+      visionCalls.push(body)
+      return json(200, { choices: [{ message: { content: JSON.stringify(nextReading) } }] })
+    }
+    // Arquivo "baixado da UazAPI" (link do comprovante mandado pro bot)
+    if (req.method === 'GET' && url === '/files/comprovante.pdf') {
+      res.writeHead(200, { 'Content-Type': 'application/pdf' }); res.end(Buffer.from('%PDF-1.4 comprovante falso')); return
+    }
     if (req.method === 'POST' && url === '/v1/payments') {
       const id = String(++mpSeq)
       const p = { id: Number(id), status: 'pending', transaction_amount: body.transaction_amount, external_reference: body.external_reference,
@@ -87,6 +98,7 @@ before(async () => {
     UAZAPI_URL: fakeUrl, UAZAPI_TOKEN: 't', UAZAPI_INSTANCE: 'central', MP_API_URL: fakeUrl,
     SITE_BASE_URL: 'https://venhagenda.test', API_PUBLIC_URL: 'https://api.venhagenda.test',
     BOT_WHATSAPP_NUMBER: '5571900001111', BOT_DEFAULT_TENANT: '',
+    OPENAI_API_URL: fakeUrl, OPENAI_API_KEY: 'sk-test',
   })
 
   pool = (await import('../src/db.js')).pool
@@ -582,5 +594,86 @@ test('PIX manual: reserva com a chave da dona, comprovante confirma, repetido é
   // Mercado Pago só aceita prazo até 30 min
   const bad = await http('PATCH', '/api/config', { payment_mode: 'mercadopago', payment_timeout_min: 120 }, admin())
   assert.equal(bad.status, 400)
+  await http('PATCH', '/api/config', { deposit_percent: 0, payment_mode: 'mercadopago', payment_timeout_min: 30 }, admin())
+})
+
+test('PIX manual pelo link: dona recebe a reserva com link de um toque, cliente anexa o comprovante no site ou manda PDF pro bot', async () => {
+  await http('PATCH', '/api/config', {
+    deposit_percent: 50, payment_mode: 'pix_manual', payment_timeout_min: 60,
+    pix_key: '123.456.789-01', pix_receiver_name: 'Michelle Correia da Silva', pix_bank: 'Nubank',
+  }, admin())
+
+  // 1) reserva pelo site: cliente recebe o link /pagar/:id, dona recebe "aguardando sinal" com o link do painel
+  sent.length = 0
+  const r = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Eva Lima', client_phone: '71999990050', service_id: 1, date: futureDate(6), start_time: '10:00', created_via: 'website',
+  })
+  assert.equal(r.status, 201, JSON.stringify(r.body))
+  await new Promise(res => setTimeout(res, 150))
+  const toClient = sent.find(m => m.number === '5571999990050')
+  assert.ok(toClient?.text.includes(`https://venhagenda.test/pagar/${r.body.id}`), toClient?.text)
+  const toOwner = sent.find(m => m.number === OWNER)
+  assert.ok(toOwner?.text.includes('Reserva aguardando sinal'), toOwner?.text)
+  assert.ok(toOwner?.text.includes(`https://venhagenda.test/${SLUG}/admin?appt=${r.body.id}`), 'link de um toque pro painel')
+
+  // painel acha o agendamento pelo id do link
+  const one = await http('GET', `/api/appointments?id=${r.body.id}`, undefined, admin())
+  assert.equal(one.body.appointments.length, 1)
+  assert.equal(one.body.appointments[0].status, 'pending')
+
+  // página /pagar/:id tem o que precisa (sem telefone)
+  const page = await http('GET', `/api/appointments/${r.body.id}/payment`)
+  assert.equal(page.body.studio_name, 'Studio Teste')
+  assert.equal(page.body.client_first_name, 'Eva')
+  assert.equal(page.body.pix_key, '123.456.789-01')
+  assert.equal(page.body.amount, 20)
+  assert.ok(!JSON.stringify(page.body).includes('71999990050'), 'não expõe o telefone')
+
+  // 2) anexou algo que não é imagem nem PDF
+  const txt = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: Buffer.from('oi').toString('base64'), mime: 'text/plain' })
+  assert.equal(txt.status, 415)
+
+  // 3) print com o banco errado → não confirma, dona confere
+  nextReading = { is_pix_receipt: true, receiver_name: 'MICHELLE C S CORREIA', receiver_bank: 'BANCO INTER S.A.', receiver_key: '***.456.789-**',
+    amount: 20, paid_at: brNow(), e2e_id: 'E22222222202611301010zzzzzzzzzzz' }
+  sent.length = 0
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64')
+  const wrongBank = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
+  assert.equal(wrongBank.status, 200, JSON.stringify(wrongBank.body))
+  assert.equal(wrongBank.body.confirmed, false)
+  assert.equal(wrongBank.body.status, 'mismatch')
+  assert.match(wrongBank.body.message, /banco de destino/)
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Comprovante pra conferir') && m.text.includes(`?appt=${r.body.id}`)))
+  assert.equal(visionCalls.at(-1).messages[1].content[0].type, 'image_url', 'imagem vai como image_url')
+
+  // 4) print certo → confirma na hora, avisa as duas
+  nextReading = { ...nextReading, receiver_bank: 'NU PAGAMENTOS - IP', e2e_id: 'E33333333202611301010wwwwwwwwwww' }
+  sent.length = 0
+  const ok = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
+  assert.equal(ok.body.confirmed, true, JSON.stringify(ok.body))
+  await new Promise(res => setTimeout(res, 150))
+  assert.equal((await http('GET', `/api/appointments/${r.body.id}/payment`)).body.appointment_status, 'confirmed')
+  assert.ok(sent.some(m => m.number === '5571999990050' && m.text.includes('Recebemos seu sinal')))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Confira no extrato')))
+
+  // 5) pelo WhatsApp: cliente responde o bot com o PDF do banco → API baixa, lê e confirma
+  const r2 = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Fê', client_phone: '71999990051', service_id: 3, date: futureDate(6), start_time: '15:00', created_via: 'website',
+  })
+  assert.equal(r2.status, 201, JSON.stringify(r2.body))
+  nextReading = { is_pix_receipt: true, receiver_name: 'Michelle Correia', receiver_bank: 'Nu Pagamentos S.A.', amount: 10, paid_at: brNow(),
+    e2e_id: 'E44444444202611301010vvvvvvvvvvv' }
+  const fakeBase = process.env.UAZAPI_URL
+  const viaBot = await bot('/receipt', { instance: 'central', phone: '5571999990051', message_id: 'pdf-1', file_url: `${fakeBase}/files/comprovante.pdf` })
+  assert.equal(viaBot.body.status, 'ok', JSON.stringify(viaBot.body))
+  assert.equal(visionCalls.at(-1).messages[1].content[0].type, 'file', 'PDF vai como arquivo')
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r2.body.id])).rows[0].status, 'confirmed')
+
+  // 6) foto qualquer de quem não tem sinal pendente: não gasta leitura
+  const calls = visionCalls.length
+  const random = await bot('/receipt', { instance: 'central', phone: '5571999990052', message_id: 'img-x', file_url: `${fakeBase}/files/comprovante.pdf` })
+  assert.ok(['no_pending', 'no_tenant'].includes(random.body.status), JSON.stringify(random.body))
+  assert.equal(visionCalls.length, calls)
+
   await http('PATCH', '/api/config', { deposit_percent: 0, payment_mode: 'mercadopago', payment_timeout_min: 30 }, admin())
 })

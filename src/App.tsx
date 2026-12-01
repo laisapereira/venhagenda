@@ -8,10 +8,16 @@ import Setup          from './pages/Setup'
 import MyAppointments from './pages/MyAppointments'
 import Landing        from './pages/Landing'
 import ForgotPassword from './pages/ForgotPassword'
+import Pay            from './pages/Pay'
 
 function PrivateRoute({ children }: { children: ReactNode }) {
   const token = localStorage.getItem('token')
-  return token ? <>{children}</> : <Navigate to="/login" replace />
+  if (!token) {
+    // Link do WhatsApp (ex: ?appt=…) volta pro mesmo lugar depois do login
+    try { sessionStorage.setItem('afterLogin', window.location.pathname + window.location.search) } catch { /* sem storage */ }
+    return <Navigate to="/login" replace />
+  }
+  return <>{children}</>
 }
 
 export default function App() {
@@ -21,6 +27,7 @@ export default function App() {
         {/* Página pública de agendamento */}
         <Route path="/book/:slug"          element={<Booking />} />
         <Route path="/meus-agendamentos" element={<MyAppointments />} />
+        <Route path="/pagar/:id"          element={<Pay />} />
 
         {/* Setup global — criação de novo estúdio */}
         <Route path="/setup" element={<Setup />} />

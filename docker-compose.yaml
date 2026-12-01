@@ -85,6 +85,7 @@ services:
       - BOT_WHATSAPP_NUMBER=${BOT_WHATSAPP_NUMBER}
       # Estúdio (slug) de quem escreve pro bot sem nenhuma pista (piloto: um estúdio só no número)
       - BOT_DEFAULT_TENANT=${BOT_DEFAULT_TENANT}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
     depends_on:
       postgres:
         condition: service_healthy

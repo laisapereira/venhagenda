@@ -57,7 +57,7 @@ export const api = {
   },
   appointments: {
     // Retorna Appointment[] desempacotando { appointments: [...] }
-    list: (params?: { start?: string; end?: string; status?: string; phone?: string }) => {
+    list: (params?: { start?: string; end?: string; status?: string; phone?: string; id?: string }) => {
       const q = new URLSearchParams(
         Object.fromEntries(Object.entries(params ?? {}).filter(([, v]) => v != null)) as Record<string, string>
       ).toString()
@@ -91,6 +91,8 @@ export const api = {
       req<ApptCreated>('POST', '/appointments', data),
     payment: (id: string) =>
       req<PaymentStatus>('GET', `/appointments/${id}/payment`, undefined, false),
+    uploadReceipt: (id: string, file_base64: string, mime: string) =>
+      req<ReceiptUploadResult>('POST', `/appointments/${id}/receipt`, { file_base64, mime }, false),
     cancel: (id: string, reason?: string) =>
       req<{ id: string; status: string }>('PATCH', `/appointments/${id}/cancel`, { reason }),
     depositPaid: (id: string) =>
@@ -246,16 +248,33 @@ export interface PixInfo {
   pay_until: string
 }
 
+/** GET /appointments/:id/payment — também alimenta a página /pagar/:id */
 export interface PaymentStatus {
+  studio_name: string
+  studio_slug: string
+  client_first_name: string | null
+  services: string
+  date: string
+  start_time: string
+  total_price: number
+  pay_until: string | null
   appointment_status: string
   payment_status: string | null
   amount: number | null
   pix_code: string | null
-  pix_manual?: boolean
-  pix_receiver_name?: string | null
   pix_qr_base64: string | null
   ticket_url: string | null
   expires_at: string | null
+  mode: 'mercadopago' | 'pix_manual' | null
+  pix_key: string | null
+  receiver_name: string | null
+}
+
+export interface ReceiptUploadResult {
+  status: string
+  confirmed: boolean
+  message: string | null
+  details: string[]
 }
 
 export interface DashStats {

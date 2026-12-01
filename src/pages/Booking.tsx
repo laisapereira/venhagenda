@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { api, Service, StudioConfig, ApptCreated } from "../lib/api";
 import { Icon } from "../components/Icon";
 import { Logo } from "../components/Brand";
+import { PixPayment } from "../components/PixPayment";
 import { T, serviceTint, serviceIcon } from "../theme/terra";
 
 // Fluxo da cliente: coluna central confortável no celular e no desktop.
@@ -1005,13 +1006,14 @@ export default function Booking() {
         {/* STEP: success */}
         {step === "success" && primaryService && created && payState !== "confirmed" && (
           <PixPayment
-            created={created}
-            botWhatsapp={config.bot_whatsapp ?? null}
+            appointmentId={created.id}
+            pay={created.payment!}
             studioName={config.studio_name}
             expired={payState === "expired"}
             serviceNames={booking.services.map((s) => s.name).join(" + ")}
             when={booking.date ? `${bDate(booking.date).dow}, ${bDate(booking.date).day} de ${bDate(booking.date).monFull} às ${booking.time}` : ""}
             onRestart={() => { setCreated(null); setPayState("confirmed"); go("date"); }}
+            onConfirmed={() => setPayState("confirmed")}
           />
         )}
         {step === "success" && primaryService && payState === "confirmed" && (
@@ -1419,115 +1421,6 @@ function Section({
 }
 
 /* ── Pagamento do sinal (PIX) ───────────────────────────────────────────── */
-function PixPayment({ created, botWhatsapp, studioName, expired, serviceNames, when, onRestart }: {
-  created: ApptCreated; botWhatsapp: string | null; studioName: string; expired: boolean; serviceNames: string; when: string; onRestart: () => void;
-}) {
-  const pay = created.payment!;
-  const [copied, setCopied] = useState(false);
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
-  const left = Math.max(0, new Date(pay.expires_at).getTime() - now);
-  // PIX manual pode ter prazo de horas: 1:59:59 em vez de 119:59
-  const hh = Math.floor(left / 3600000);
-  const mm = String(Math.floor((left % 3600000) / 60000)).padStart(2, "0");
-  const ss = String(Math.floor((left % 60000) / 1000)).padStart(2, "0");
-  const countdown = hh > 0 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`;
-  const money = (n: number) => `R$ ${n.toFixed(2).replace(".", ",")}`;
-
-  const manual = pay.mode === "pix_manual" && !!pay.pix_key;
-  const toCopy = manual ? pay.pix_key : pay.pix_code;
-  async function copy() {
-    if (!toCopy) return;
-    try { await navigator.clipboard.writeText(toCopy); setCopied(true); setTimeout(() => setCopied(false), 2500); } catch { /* sem clipboard */ }
-  }
-  const receiptLink = botWhatsapp
-    ? `https://wa.me/${botWhatsapp}?text=${encodeURIComponent(`Oi! Segue o comprovante do sinal do meu horário na ${studioName} (${when}) 💅`)}`
-    : null;
-
-  if (expired || left === 0) {
-    return (
-      <div style={{ textAlign: "center", paddingTop: 24 }}>
-        <div style={{ fontFamily: T.heading, fontWeight: 700, fontSize: 30, color: T.ink, lineHeight: 1.1 }}>O prazo do PIX terminou</div>
-        <p style={{ fontSize: 15, color: T.inkSoft, marginTop: 10, lineHeight: 1.5 }}>
-          O horário de {when} foi liberado. Se ainda quiser, escolha um novo horário.
-        </p>
-        <button onClick={onRestart} style={{ marginTop: 22, width: "100%", background: T.primary, color: T.primaryInk, border: "none", borderRadius: T.radius, padding: 16, fontSize: 16, fontWeight: 800, cursor: "pointer", fontFamily: T.body }}>
-          Escolher outro horário
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ textAlign: "center", paddingTop: 12 }}>
-      <div role="timer" style={{ display: "inline-flex", alignItems: "center", gap: 8, background: "#FCEBC7", color: "#7A4A00", fontWeight: 800, fontSize: 13, padding: "6px 14px", borderRadius: 999 }}>
-        ⏳ Horário reservado por {countdown}
-      </div>
-      <div style={{ fontFamily: T.heading, fontWeight: 700, fontSize: 30, color: T.ink, lineHeight: 1.1, marginTop: 14 }}>
-        {manual ? "Reserva feita! Falta o comprovante" : "Falta só o sinal"}
-      </div>
-      <p style={{ fontSize: 15, color: T.inkSoft, marginTop: 8, lineHeight: 1.5 }}>
-        {serviceNames} · {when}<br />
-        {manual ? (
-          <>Seu horário fica <strong style={{ color: T.ink }}>guardado até as {pay.pay_until}</strong>, mas só é
-            {" "}<strong style={{ color: T.ink }}>confirmado</strong> quando o comprovante do PIX de{" "}
-            <strong style={{ color: T.ink }}>{money(pay.amount)}</strong> chegar. Depois disso o horário é liberado.</>
-        ) : (
-          <>Pague <strong style={{ color: T.ink }}>{money(pay.amount)}</strong> via PIX até as {pay.pay_until} pra confirmar.</>
-        )}
-      </p>
-
-      {manual && (
-        <div style={{ marginTop: 18, background: T.surface, border: `1px solid ${T.line}`, borderRadius: T.radiusSm, padding: "14px 16px", textAlign: "left" }}>
-          <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: T.inkSoft }}>Chave PIX</div>
-          <div style={{ fontSize: 17, fontWeight: 800, color: T.ink, marginTop: 4, wordBreak: "break-all" }}>{pay.pix_key}</div>
-          {pay.receiver_name && (
-            <div style={{ fontSize: 13.5, color: T.inkSoft, marginTop: 6 }}>Em nome de <strong style={{ color: T.ink }}>{pay.receiver_name}</strong></div>
-          )}
-          <button onClick={copy} style={{ marginTop: 12, width: "100%", background: copied ? T.sage : T.primary, color: "#fff", border: "none", borderRadius: T.radius, padding: 14, fontSize: 15.5, fontWeight: 800, cursor: "pointer", fontFamily: T.body }}>
-            {copied ? "Chave copiada ✓" : "Copiar chave PIX"}
-          </button>
-        </div>
-      )}
-      {manual && (
-        <>
-          <ol style={{ textAlign: "left", fontSize: 14, color: T.inkSoft, lineHeight: 1.6, margin: "16px 0 0", paddingLeft: 20 }}>
-            <li>Faça o PIX de <strong style={{ color: T.ink }}>{money(pay.amount)}</strong> no app do seu banco.</li>
-            <li>Tire um print do comprovante.</li>
-            <li>Mande o print no WhatsApp da assistente — ela confere e confirma na hora.</li>
-          </ol>
-          {receiptLink && (
-            <a href={receiptLink} target="_blank" rel="noreferrer" style={{ marginTop: 14, display: "flex", alignItems: "center", justifyContent: "center", gap: 9, background: "#25d366", color: "#fff", borderRadius: T.radius, padding: 15, fontWeight: 800, fontSize: 15.5, textDecoration: "none" }}>
-              Enviar comprovante no WhatsApp
-            </a>
-          )}
-        </>
-      )}
-
-      {!manual && pay.pix_qr_base64 && (
-        <img src={`data:image/png;base64,${pay.pix_qr_base64}`} alt="QR code do PIX"
-          style={{ width: 220, height: 220, margin: "18px auto 0", display: "block", background: "#fff", borderRadius: 16, padding: 10, border: `1px solid ${T.line}` }} />
-      )}
-
-      {!manual && pay.pix_code && (
-        <>
-          <div style={{ marginTop: 16, background: T.surface, border: `1px solid ${T.line}`, borderRadius: T.radiusSm, padding: "10px 12px", fontSize: 12, fontFamily: "monospace", color: T.inkSoft, wordBreak: "break-all", maxHeight: 64, overflow: "hidden", textAlign: "left" }}>
-            {pay.pix_code}
-          </div>
-          <button onClick={copy} style={{ marginTop: 12, width: "100%", background: copied ? T.sage : T.primary, color: "#fff", border: "none", borderRadius: T.radius, padding: 16, fontSize: 16, fontWeight: 800, cursor: "pointer", fontFamily: T.body }}>
-            {copied ? "Código copiado ✓" : "Copiar código PIX"}
-          </button>
-        </>
-      )}
-      <p style={{ fontSize: 13.5, color: T.inkSoft, marginTop: 14, lineHeight: 1.5 }}>
-        {manual
-          ? "Quando o comprovante for conferido, esta tela confirma sozinha e você recebe a confirmação no WhatsApp. ✅"
-          : "Assim que o pagamento cair, esta tela confirma sozinha e você recebe a confirmação no WhatsApp. ✅"}
-      </p>
-    </div>
-  );
-}
-
 /* ── Calendário do mês (semana começa na segunda) ───────────────────────── */
 const MONTHS_PT = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
 const WEEK_PT = ["S", "T", "Q", "Q", "S", "S", "D"];

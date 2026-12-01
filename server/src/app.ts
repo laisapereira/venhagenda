@@ -33,6 +33,15 @@ app.use(cors({
   credentials: true,
 }))
 
+// Comprovante anexado na página /pagar/:id vem em base64 (print ou PDF até 6 MB)
+const receiptUploadLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Muitos envios. Espere uns minutos e tente de novo.' },
+})
+app.use('/api/appointments/:id/receipt', receiptUploadLimiter, express.json({ limit: '9mb' }))
 app.use(express.json())
 
 // ── Rate limiting ─────────────────────────────────────────────

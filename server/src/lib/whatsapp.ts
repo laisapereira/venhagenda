@@ -8,6 +8,16 @@ const SITE_BASE_URL = process.env.SITE_BASE_URL     // ex: https://venhagenda.co
 const DEMO_TENANT_IDS = new Set((process.env.DEMO_TENANT_IDS ?? '').split(',').map(Number).filter(Boolean))
 
 type ApptEvent   = 'new' | 'reschedule' | 'cancel' | 'client_cancel' | 'late_payment'
+  | 'deposit_pending'   // PIX manual: reserva feita, sinal ainda não conferido (link de um toque pra confirmar)
+
+/** Link do agendamento no painel (abre direto o detalhe) e da página de pagamento da cliente. */
+export function ownerApptLink(slug: string, appointmentId?: string): string | null {
+  if (!SITE_BASE_URL) return null
+  return `${SITE_BASE_URL}/${slug}/admin${appointmentId ? `?appt=${appointmentId}` : ''}`
+}
+export function payLink(appointmentId: string): string | null {
+  return SITE_BASE_URL ? `${SITE_BASE_URL}/pagar/${appointmentId}` : null
+}
 export type ClientEvent =
   | 'confirmed' | 'rescheduled' | 'reminder' | 'client_cancelled'
   | 'deposit_requested'   // agendamento criado, falta pagar o sinal (manda o PIX)
@@ -41,6 +51,7 @@ export interface ApptInfo {
   depositProof?: string   // como o sinal foi confirmado (ex: "comprovante · ID E2E…")
   payUntil?:     string   // HH:MM limite pra pagar
   whenLabel?:    string   // "amanhã" / "hoje" (lembrete)
+  appointmentId?: string  // links: painel abre o detalhe (?appt=) e página /pagar/:id da cliente
 }
 
 function formatDate(iso: string): string {
@@ -130,7 +141,8 @@ export async function notifyAppt(
   const date  = formatDate(appt.date)
   const phone = formatPhone(appt.clientPhone)
   const price = formatPrice(appt.totalPrice)
-  const link  = (SITE_BASE_URL && studioSlug) ? `\n👉 ${SITE_BASE_URL}/${studioSlug}/admin` : ''
+  const ownerUrl = studioSlug ? ownerApptLink(studioSlug, appt.appointmentId) : null
+  const link  = ownerUrl ? `\n👉 ${ownerUrl}` : ''
 
   let text: string
   const proof = appt.depositProof ? ` (${appt.depositProof})` : ''
@@ -139,6 +151,10 @@ export async function notifyAppt(
   if (event === 'new') {
     const range = appt.endTime ? ` → ${appt.endTime}` : ''
     text = `📅 *Novo agendamento!*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n💰 ${price}${deposit}\n🕐 ${date} às ${appt.startTime}${range}${link}`
+  } else if (event === 'deposit_pending') {
+    const range = appt.endTime ? ` → ${appt.endTime}` : ''
+    const confirm = ownerUrl ? `\n\nQuando o PIX cair na sua conta, toque aqui e aperte *Sinal recebido ✅*:\n👉 ${ownerUrl}` : ''
+    text = `⏳ *Reserva aguardando sinal*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n💰 ${price} · sinal ${formatPrice(appt.depositAmount ?? 0)}\n🕐 ${date} às ${appt.startTime}${range}\n⌛ Prazo: até as ${appt.payUntil ?? '?'}\n\nSe ela mandar o comprovante pelo link, eu confiro e confirmo sozinha.${confirm}`
   } else if (event === 'late_payment') {
     text = `⚠️ *Sinal pago depois do prazo*\n👤 ${appt.clientName}\n📱 ${phone}\n💰 ${formatPrice(appt.depositAmount ?? 0)}\n🗓️ ${date} às ${appt.startTime}\n\nO horário já tinha sido liberado e foi ocupado por outra cliente. Combine um novo horário com ela ou devolva o PIX pelo Mercado Pago.${link}`
   } else if (event === 'reschedule') {
@@ -169,8 +185,12 @@ export function depositRequestText(appt: ApptInfo, studioName: string): string {
   const date  = formatDate(appt.date)
   const until = appt.payUntil ? ` até as *${appt.payUntil}*` : ''
   if (appt.pixKey) {
-    // PIX manual: chave da dona + comprovante pro bot
-    return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, faça um PIX de *${formatPrice(appt.depositAmount ?? 0)}*${until}:\n🔑 Chave: *${appt.pixKey}*\n👤 ${appt.pixReceiverName ?? studioName}\n\nDepois é só *mandar o comprovante aqui* (print ou foto) que eu confirmo na hora ✅`
+    // PIX manual: chave da dona + comprovante anexado no link (ou respondendo aqui)
+    const url = appt.appointmentId ? payLink(appt.appointmentId) : null
+    const send = url
+      ? `Depois, *anexe o comprovante* (print ou PDF) neste link que eu confirmo na hora ✅\n👉 ${url}\n\nSe preferir, pode responder essa mensagem com ele.`
+      : 'Depois é só *mandar o comprovante aqui* (print ou PDF) que eu confirmo na hora ✅'
+    return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*, mas só fica *confirmado* com o sinal:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nFaça um PIX de *${formatPrice(appt.depositAmount ?? 0)}*${until}:\n🔑 Chave: *${appt.pixKey}*\n👤 ${appt.pixReceiverName ?? studioName}\n\n${send}`
   }
   return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, pague o sinal de *${formatPrice(appt.depositAmount ?? 0)}* via PIX${until}. Depois disso o horário é liberado.`
     + (appt.pixCode ? `\n\nPIX copia e cola 👇\n\n${appt.pixCode}` : '')

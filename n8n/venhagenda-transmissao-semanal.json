@@ -2,7 +2,7 @@
   "name": "venhagenda · transmissão semanal",
   "nodes": [
     {
-      "id": "66fe5059-b641-437b-93c5-94d2041a0aa4",
+      "id": "e8d8a502-b7b7-47b9-aea1-07d74d2e55fe",
       "name": "Sobre",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -18,7 +18,7 @@
       }
     },
     {
-      "id": "2fab2624-0afb-4e74-8004-b68b7454cf7a",
+      "id": "2175a21b-4798-464d-b31d-aeb74a05bda1",
       "name": "Segunda 09:00",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
@@ -38,7 +38,7 @@
       }
     },
     {
-      "id": "a04bf5fa-6355-44d4-acb0-00cf7e600315",
+      "id": "d04db46e-8fbb-46f5-b66b-e2f29d04fdea",
       "name": "Testar agora",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
@@ -49,7 +49,7 @@
       "parameters": {}
     },
     {
-      "id": "2dbbb4d7-55d3-4de2-ba1f-9931b85d386d",
+      "id": "b631f990-c5e0-48ea-a1e8-cb07262ce251",
       "name": "Montar lista (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -75,7 +75,7 @@
       }
     },
     {
-      "id": "a2a1f210-358c-4803-8a69-c5a3fd8439de",
+      "id": "a6bcc837-d1db-404b-9cd9-8d163f9593d5",
       "name": "Uma mensagem por cliente",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -88,7 +88,7 @@
       }
     },
     {
-      "id": "d3abc836-2dc8-46dc-8be3-bb034700a2d6",
+      "id": "59bf459a-d2e7-4b31-9dc9-17b3a3fb4be5",
       "name": "Uma por vez",
       "type": "n8n-nodes-base.splitInBatches",
       "typeVersion": 3,
@@ -101,7 +101,7 @@
       }
     },
     {
-      "id": "9bab9046-d32b-4597-af7e-8f639b5ec774",
+      "id": "aa1bdcc1-6e6f-47c6-b535-ee53455e9f55",
       "name": "Enviar (API)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -131,7 +131,7 @@
       "onError": "continueRegularOutput"
     },
     {
-      "id": "79bf3874-7ce8-4c42-9012-cf693b61100c",
+      "id": "5bc0be44-48fa-4ac4-8729-9cc481c8d79d",
       "name": "Intervalo 8–20s",
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
@@ -143,10 +143,10 @@
         "amount": "={{ 8 + Math.floor(Math.random() * 13) }}",
         "unit": "seconds"
       },
-      "webhookId": "a85a7865-a0a4-4d76-8ad3-16b7c8dd9415"
+      "webhookId": "b27ea110-076f-4a68-900a-0b3bb757319a"
     },
     {
-      "id": "77601fa0-0fd0-465f-a23c-5a5da4ac579c",
+      "id": "b41b707a-0e5d-4f25-846f-03efa2f661c3",
       "name": "Fim",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
