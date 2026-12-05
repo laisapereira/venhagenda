@@ -4,10 +4,14 @@ import { requireAuth } from '../middleware/auth.js'
 
 export const blocksRouter = Router()
 
+// DATE vira Date no pg ("2026-12-30T00:00:00.000Z") e quebra a comparação de string do painel
+const COLS = `id, tenant_id, start_date::TEXT AS start_date, end_date::TEXT AS end_date,
+  start_time::TEXT AS start_time, end_time::TEXT AS end_time, reason`
+
 blocksRouter.get('/', requireAuth, async (req, res) => {
   const { start, end } = req.query as Record<string, string>
   const { rows } = await pool.query(
-    `SELECT * FROM time_blocks
+    `SELECT ${COLS} FROM time_blocks
      WHERE tenant_id = $1
        AND ($2::DATE IS NULL OR end_date >= $2::DATE)
        AND ($3::DATE IS NULL OR start_date <= $3::DATE)
@@ -26,7 +30,7 @@ blocksRouter.post('/', requireAuth, async (req, res) => {
   }
   const { rows } = await pool.query(
     `INSERT INTO time_blocks (tenant_id, start_date, end_date, start_time, end_time, reason)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
     [req.admin!.tenant_id, start_date, end_date, start_time, end_time, reason ?? 'Bloqueado']
   )
   res.status(201).json(rows[0])
@@ -44,7 +48,7 @@ blocksRouter.patch('/:id', requireAuth, async (req, res) => {
   if (end_time.slice(0, 5) <= start_time.slice(0, 5)) { res.status(400).json({ error: 'O horário final tem que ser depois do inicial.' }); return }
   const { rows } = await pool.query(
     `UPDATE time_blocks SET start_date = $3, end_date = $4, start_time = $5, end_time = $6, reason = $7
-     WHERE id = $1 AND tenant_id = $2 RETURNING *`,
+     WHERE id = $1 AND tenant_id = $2 RETURNING ${COLS}`,
     [req.params.id, req.admin!.tenant_id, start_date, end_date, start_time, end_time, (reason ?? '').trim() || 'Bloqueado'])
   if (!rows[0]) { res.status(404).json({ error: 'Bloqueio não encontrado.' }); return }
   res.json(rows[0])

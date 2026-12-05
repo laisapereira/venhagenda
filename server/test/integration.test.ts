@@ -736,6 +736,10 @@ test('bloqueio: dona edita (datas/horário/motivo) e remove; horário volta a fi
   const day = futureDate(8)
   const b = await http('POST', '/api/blocks', { start_date: day, end_date: day, start_time: '14:00', end_time: '15:00', reason: 'Médico' }, admin())
   assert.equal(b.status, 201, JSON.stringify(b.body))
+  // o painel compara 'YYYY-MM-DD' como string — data com hora some do 1º dia do bloqueio
+  assert.equal(b.body.start_date, day)
+  const listed = await http('GET', `/api/blocks?start=${day}&end=${day}`, undefined, admin())
+  assert.equal(listed.body.blocks.find((x: any) => x.id === b.body.id)?.start_date, day)
 
   const bad = await http('PATCH', `/api/blocks/${b.body.id}`, { start_date: day, end_date: day, start_time: '16:00', end_time: '15:00', reason: 'x' }, admin())
   assert.equal(bad.status, 400)
