@@ -61,7 +61,7 @@ export default function Pay() {
           appointmentId={id}
           pay={{
             mode: st.mode, amount: st.amount, pix_key: st.pix_key, receiver_name: st.receiver_name,
-            pix_code: st.pix_code, pix_qr_base64: st.pix_qr_base64, expires_at: st.expires_at, pay_until: st.pay_until,
+            pix_code: st.pix_code, pix_qr_base64: st.pix_qr_base64, expires_at: st.expires_at, pay_until: st.pay_until, owner_chat_url: st.owner_chat_url, bot_chat_url: st.bot_chat_url,
           }}
           studioName={st.studio_name}
           serviceNames={st.services}

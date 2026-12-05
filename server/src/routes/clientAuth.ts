@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { pool } from '../db.js'
+import { normalizeBRPhone } from '../lib/booking.js'
 
 export const clientAuthRouter = Router()
 
@@ -8,8 +9,7 @@ clientAuthRouter.post('/appointments', async (req, res) => {
   const { phone } = req.body as { phone: string }
   if (!phone) { res.status(400).json({ error: 'phone é obrigatório.' }); return }
 
-  const digits   = phone.replace(/\D/g, '')
-  const rawPhone = digits.length === 11 ? `55${digits}` : digits
+  const rawPhone = normalizeBRPhone(phone)
 
   const { rows } = await pool.query(`
     SELECT

@@ -32,6 +32,24 @@ blocksRouter.post('/', requireAuth, async (req, res) => {
   res.status(201).json(rows[0])
 })
 
+// PATCH /api/blocks/:id — dona ajusta datas, horário ou motivo de um bloqueio
+blocksRouter.patch('/:id', requireAuth, async (req, res) => {
+  const { start_date, end_date, start_time, end_time, reason } = req.body as Record<string, string | undefined>
+  const date = /^\d{4}-\d{2}-\d{2}$/, time = /^\d{2}:\d{2}(:\d{2})?$/
+  if (!start_date || !end_date || !start_time || !end_time || !date.test(start_date) || !date.test(end_date)
+      || !time.test(start_time) || !time.test(end_time)) {
+    res.status(400).json({ error: 'start_date, end_date, start_time e end_time são obrigatórios.' }); return
+  }
+  if (end_date < start_date) { res.status(400).json({ error: 'A data final não pode ser antes da inicial.' }); return }
+  if (end_time.slice(0, 5) <= start_time.slice(0, 5)) { res.status(400).json({ error: 'O horário final tem que ser depois do inicial.' }); return }
+  const { rows } = await pool.query(
+    `UPDATE time_blocks SET start_date = $3, end_date = $4, start_time = $5, end_time = $6, reason = $7
+     WHERE id = $1 AND tenant_id = $2 RETURNING *`,
+    [req.params.id, req.admin!.tenant_id, start_date, end_date, start_time, end_time, (reason ?? '').trim() || 'Bloqueado'])
+  if (!rows[0]) { res.status(404).json({ error: 'Bloqueio não encontrado.' }); return }
+  res.json(rows[0])
+})
+
 blocksRouter.delete('/:id', requireAuth, async (req, res) => {
   await pool.query(
     'DELETE FROM time_blocks WHERE id = $1 AND tenant_id = $2',

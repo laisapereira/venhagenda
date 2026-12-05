@@ -65,7 +65,8 @@ export default function Admin() {
   const workEnd   = timeMin(config.work_end)
   const [stats, setStats]       = useState<DashStats | null>(null)
   const [loading, setLoading]   = useState(false)
-  const [sheet, setSheet]       = useState<'detail' | 'add' | 'block' | 'newappt' | 'menu' | 'password' | 'config' | null>(null)
+  const [sheet, setSheet]       = useState<'detail' | 'add' | 'block' | 'blockdetail' | 'blockedit' | 'newappt' | 'menu' | 'password' | 'config' | null>(null)
+  const [selBlock, setSelBlock] = useState<TimeBlock | null>(null)
   const [selAppt, setSelAppt]   = useState<Appointment | null>(null)
   const [toast, setToast]       = useState<string | null>(null)
   const [cancelling, setCancelling] = useState(false)
@@ -168,9 +169,26 @@ export default function Admin() {
   }
 
   async function removeBlock(id: number) {
-    await api.blocks.remove(id)
-    setBlocks(prev => prev.filter(b => b.id !== id))
-    flash('Bloqueio removido')
+    try {
+      await api.blocks.remove(id)
+      setBlocks(prev => prev.filter(b => b.id !== id))
+      setSheet(null); setSelBlock(null)
+      flash('Bloqueio removido · horário liberado')
+    } catch {
+      flash('Erro ao remover bloqueio')
+    }
+  }
+
+  async function updateBlock(start_date: string, end_date: string, start_time: string, end_time: string, reason: string) {
+    if (!selBlock) return
+    try {
+      const b = await api.blocks.update(selBlock.id, { start_date, end_date, start_time, end_time, reason })
+      setBlocks(prev => prev.map(x => x.id === b.id ? b : x))
+      setSheet(null); setSelBlock(null)
+      flash('Bloqueio atualizado')
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Erro ao atualizar bloqueio')
+    }
   }
 
   function prevDay() {
@@ -336,8 +354,8 @@ export default function Admin() {
 
       <div className="adm-main">
         {view==='dia'
-          ? <DayTimeline appts={selDayAppts} blocks={blocks} today={today} selectedDate={selectedDate} nowMin={nowMin} workStart={workStart} workEnd={workEnd} onTap={a => { setSelAppt(a); setSheet('detail') }} onRemoveBlock={removeBlock} />
-          : <WeekView weekDates={displayDates} today={today} selectedDate={selectedDate} countByDate={weekCount} maxCount={maxCount} workStart={config.work_start} workEnd={config.work_end} onPickDay={iso => { setSelDate(iso); setView('dia') }} />}
+          ? <DayTimeline appts={selDayAppts} blocks={blocks} today={today} selectedDate={selectedDate} nowMin={nowMin} workStart={workStart} workEnd={workEnd} onTap={a => { setSelAppt(a); setSheet('detail') }} onTapBlock={b => { setSelBlock(b); setSheet('blockdetail') }} />
+          : <WeekView weekDates={displayDates} today={today} selectedDate={selectedDate} countByDate={weekCount} blocks={blocks} maxCount={maxCount} workStart={config.work_start} workEnd={config.work_end} onPickDay={iso => { setSelDate(iso); setView('dia') }} />}
       </div>
       </div>
 
@@ -363,6 +381,8 @@ export default function Admin() {
           {sheet==='add'    && <AddSheet onBlock={() => setSheet('block')} onNew={() => setSheet('newappt')} />}
           {sheet==='newappt' && <NewApptSheet slug={slug!} services={services} selectedDate={selectedDate} config={config} onConfirm={async () => { await doFetch(); setSheet(null); flash('Agendamento criado!') }} onClose={() => setSheet(null)} />}
           {sheet==='block'  && <BlockSheet defaultDate={selectedDate} config={config} onConfirm={addBlock} />}
+          {sheet==='blockdetail' && selBlock && <BlockDetailSheet block={selBlock} onEdit={() => setSheet('blockedit')} onRemove={() => removeBlock(selBlock.id)} />}
+          {sheet==='blockedit' && selBlock && <BlockSheet defaultDate={selectedDate} config={config} initial={selBlock} onConfirm={updateBlock} />}
           {sheet==='config'   && <ConfigSheet config={config} onSave={async (c) => { await api.config.update(c); setConfig(await api.config.get()); setSheet(null); flash('Configurações salvas') }} />}
           {sheet==='menu'     && <MenuSheet onServices={() => { setSheet(null); navigate(`/${slug}/admin/services`) }} onPassword={() => setSheet('password')} onConfig={() => setSheet('config')} onLogout={() => { setSheet(null); logout() }} />}
           {sheet==='password' && <ChangePasswordSheet onDone={() => { setSheet(null); flash('Senha alterada com sucesso') }} />}
@@ -372,16 +392,19 @@ export default function Admin() {
   )
 }
 
+
+// Bloqueio: laranja-terracota, bem diferente dos atendimentos
+const BLK = { bg: '#F6DFC8', stripe: '#EFCFAE', border: '#C8763A', ink: '#7A3A10' }
 // ── DayTimeline ──────────────────────────────────────────────────
 interface DayTimelineProps {
   appts: Appointment[]; blocks: TimeBlock[]; today: string
   selectedDate: string; nowMin: number
   workStart: number; workEnd: number
   onTap: (a: Appointment) => void
-  onRemoveBlock: (id: number) => void
+  onTapBlock: (b: TimeBlock) => void
 }
 
-function DayTimeline({ appts, blocks, today, selectedDate, nowMin, workStart, workEnd, onTap, onRemoveBlock }: DayTimelineProps) {
+function DayTimeline({ appts, blocks, today, selectedDate, nowMin, workStart, workEnd, onTap, onTapBlock }: DayTimelineProps) {
   const total = (workEnd - workStart) * PX_PER_MIN
   const hours = Array.from({ length: Math.ceil((workEnd - workStart) / 60) + 1 }, (_, i) => Math.floor(workStart / 60) + i)
 
@@ -430,12 +453,14 @@ function DayTimeline({ appts, blocks, today, selectedDate, nowMin, workStart, wo
           const top    = (startMin - workStart) * PX_PER_MIN
           const height = Math.max((endMin - startMin) * PX_PER_MIN - 4, 26)
           return (
-            <div key={b.id} style={{ position: 'absolute', top, left: 8, right: 0, height, borderRadius: T.radiusSm, border: `1px dashed ${T.line}`, background: `repeating-linear-gradient(45deg,${T.surfaceAlt},${T.surfaceAlt} 7px,transparent 7px,transparent 14px)`, display: 'flex', alignItems: 'center', gap: 8, padding: '0 14px', color: T.inkSoft, cursor: 'pointer' }}
-              onClick={() => { if (window.confirm(`Remover bloqueio "${b.reason}"?`)) onRemoveBlock(b.id) }}>
-              <Icon name="coffee" size={16} color={T.inkSoft} />
-              <span style={{ fontSize: 12.5, fontWeight: 600 }}>{b.reason}</span>
-              <span style={{ fontSize: 11, marginLeft: 'auto' }}>{b.start_time.slice(0,5)}–{b.end_time.slice(0,5)}</span>
-            </div>
+            <button key={b.id} onClick={() => onTapBlock(b)} aria-label={`Bloqueio ${b.reason}, toque para editar ou remover`}
+              style={{ position: 'absolute', top, left: 8, right: 0, height, borderRadius: T.radiusSm, border: `1.5px solid ${BLK.border}`, background: `repeating-linear-gradient(45deg,${BLK.bg},${BLK.bg} 8px,${BLK.stripe} 8px,${BLK.stripe} 16px)`, display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 0 14px', color: BLK.ink, cursor: 'pointer', textAlign: 'left', fontFamily: T.body, overflow: 'hidden' }}>
+              <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 4, background: BLK.border }} />
+              <Icon name="moon" size={16} color={BLK.ink} />
+              <span style={{ fontSize: 13, fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Bloqueado · {b.reason}</span>
+              <span style={{ fontSize: 11.5, fontWeight: 700, marginLeft: 'auto', whiteSpace: 'nowrap' }}>{b.start_time.slice(0,5)}–{b.end_time.slice(0,5)}</span>
+              <span style={{ fontSize: 11, fontWeight: 800, background: BLK.border, color: '#fff', borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap' }}>editar</span>
+            </button>
           )
         })}
 
@@ -458,14 +483,15 @@ function DayTimeline({ appts, blocks, today, selectedDate, nowMin, workStart, wo
 }
 
 // ── WeekView ─────────────────────────────────────────────────────
-interface WeekViewProps { weekDates: Date[]; today: string; selectedDate: string; countByDate: Record<string,number>; maxCount: number; workStart: string; workEnd: string; onPickDay: (iso:string)=>void }
+interface WeekViewProps { weekDates: Date[]; today: string; selectedDate: string; countByDate: Record<string,number>; blocks: TimeBlock[]; maxCount: number; workStart: string; workEnd: string; onPickDay: (iso:string)=>void }
 
-function WeekView({ weekDates, today, selectedDate, countByDate, maxCount, workStart, workEnd, onPickDay }: WeekViewProps) {
+function WeekView({ weekDates, today, selectedDate, countByDate, blocks, maxCount, workStart, workEnd, onPickDay }: WeekViewProps) {
   return (
     <div style={{ padding: '16px 16px 0' }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
         {weekDates.map(d => {
           const iso = toISO(d), count = countByDate[iso]??0, isToday = iso===today, isSel = iso===selectedDate
+          const blocked = blocks.some(b => iso >= b.start_date && iso <= b.end_date)
           return (
             <button key={iso} onClick={() => onPickDay(iso)} style={{ flex: 1, border: 'none', cursor: 'pointer', background: 'transparent', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, padding: 0, fontFamily: T.body }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: isToday ? T.primary : T.inkSoft, textTransform: 'uppercase' }}>{DOW[d.getDay()]}</div>
@@ -476,6 +502,7 @@ function WeekView({ weekDates, today, selectedDate, countByDate, maxCount, workS
                 </div>
               </div>
               <div style={{ fontSize: 13, fontWeight: 700, color: T.ink }}>{d.getDate()}</div>
+              {blocked && <div title="Tem bloqueio" style={{ fontSize: 9.5, fontWeight: 800, color: '#fff', background: BLK.border, borderRadius: 999, padding: '1px 6px', marginTop: -4 }}>bloq.</div>}
             </button>
           )
         })}
@@ -730,17 +757,24 @@ function NewApptSheet({ slug, services, selectedDate, config, onConfirm, onClose
 }
 
 // ── BlockSheet ───────────────────────────────────────────────────
-function BlockSheet({ defaultDate, config, onConfirm }: { defaultDate: string; config: StudioConfig; onConfirm: (startDate:string, endDate:string, start:string, end:string, reason:string)=>void }) {
+function BlockSheet({ defaultDate, config, initial, onConfirm }: { defaultDate: string; config: StudioConfig; initial?: TimeBlock; onConfirm: (startDate:string, endDate:string, start:string, end:string, reason:string)=>void }) {
   const presets = [
     { label: 'Almoço',       start: '12:00', end: '13:00' },
     { label: 'Pausa',        start: '15:00', end: '15:30' },
     { label: 'Folga (tarde)',start: '13:00', end: config.work_end },
   ]
-  const [startDate, setStartDate] = useState(defaultDate)
-  const [endDate, setEndDate]     = useState(defaultDate)
-  const [start, setStart]         = useState('12:00')
-  const [end, setEnd]             = useState('13:00')
-  const [reason, setReason]       = useState('Almoço')
+  const [startDate, setStartDate] = useState(initial?.start_date.slice(0, 10) ?? defaultDate)
+  const [endDate, setEndDate]     = useState(initial?.end_date.slice(0, 10) ?? defaultDate)
+  const [start, setStart]         = useState(initial?.start_time.slice(0, 5) ?? '12:00')
+  const [end, setEnd]             = useState(initial?.end_time.slice(0, 5) ?? '13:00')
+  const [reason, setReason]       = useState(initial?.reason ?? 'Almoço')
+  const [err, setErr]             = useState('')
+  function submit() {
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) { setErr('Preencha os horários no formato HH:MM.'); return }
+    if (end <= start) { setErr('O horário final tem que ser depois do inicial.'); return }
+    setErr('')
+    onConfirm(startDate, endDate, start, end, reason)
+  }
 
   function handleStartDate(v: string) {
     setStartDate(v)
@@ -749,7 +783,7 @@ function BlockSheet({ defaultDate, config, onConfirm }: { defaultDate: string; c
 
   return (
     <SheetShell>
-      <div style={{ fontFamily: T.heading, fontWeight: T.headingWeight, fontSize: 23, color: T.ink, marginBottom: 4 }}>Bloquear horário</div>
+      <div style={{ fontFamily: T.heading, fontWeight: T.headingWeight, fontSize: 23, color: T.ink, marginBottom: 4 }}>{initial ? 'Editar bloqueio' : 'Bloquear horário'}</div>
       <p style={{ fontSize: 12.5, color: T.inkSoft, marginBottom: 16 }}>Esse período some da agenda pública.</p>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
@@ -786,9 +820,54 @@ function BlockSheet({ defaultDate, config, onConfirm }: { defaultDate: string; c
         </div>
       </div>
 
-      <button onClick={() => onConfirm(startDate, endDate, start, end, reason)} style={{ marginTop: 22, width: '100%', background: T.primary, color: T.primaryInk, border: 'none', borderRadius: T.radius, padding: '15px', fontWeight: 700, fontSize: 15.5, cursor: 'pointer', fontFamily: T.body }}>
-        Bloquear {start}–{end}
+      {err && <div role="alert" style={{ marginTop: 14, fontSize: 13, color: '#b3261e', fontWeight: 600 }}>{err}</div>}
+      <button onClick={submit} style={{ marginTop: 22, width: '100%', background: T.primary, color: T.primaryInk, border: 'none', borderRadius: T.radius, padding: '15px', fontWeight: 700, fontSize: 15.5, cursor: 'pointer', fontFamily: T.body }}>
+        {initial ? 'Salvar alterações' : `Bloquear ${start}–${end}`}
       </button>
+    </SheetShell>
+  )
+}
+
+// ── BlockDetailSheet ─────────────────────────────────────────────
+function BlockDetailSheet({ block, onEdit, onRemove }: { block: TimeBlock; onEdit: ()=>void; onRemove: ()=>Promise<void> | void }) {
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const fmt = (iso: string) => { const [, m, d] = iso.slice(0, 10).split('-'); return `${d}/${m}` }
+  const sd = block.start_date.slice(0, 10), ed = block.end_date.slice(0, 10)
+  const days = sd === ed ? fmt(sd) : `de ${fmt(sd)} a ${fmt(ed)}`
+  return (
+    <SheetShell>
+      <div style={{ background: `repeating-linear-gradient(45deg,${BLK.bg},${BLK.bg} 8px,${BLK.stripe} 8px,${BLK.stripe} 16px)`, border: `1.5px solid ${BLK.border}`, borderRadius: T.radius, padding: '16px 18px', color: BLK.ink }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '.06em' }}>
+          <Icon name="moon" size={15} color={BLK.ink} /> Horário bloqueado
+        </div>
+        <div style={{ fontFamily: T.heading, fontWeight: T.headingWeight, fontSize: 24, marginTop: 6 }}>{block.reason}</div>
+        <div style={{ fontSize: 14.5, fontWeight: 700, marginTop: 4 }}>{days} · {block.start_time.slice(0,5)}–{block.end_time.slice(0,5)}</div>
+        <div style={{ fontSize: 12.5, marginTop: 6, opacity: 0.85 }}>Nesse período as clientes não conseguem agendar.</div>
+      </div>
+
+      <button onClick={onEdit} style={{ marginTop: 16, width: '100%', background: T.primary, color: T.primaryInk, border: 'none', borderRadius: T.radius, padding: 15, fontWeight: 700, fontSize: 15.5, cursor: 'pointer', fontFamily: T.body }}>
+        Editar / ajustar horário
+      </button>
+
+      {!confirming ? (
+        <button onClick={() => setConfirming(true)} style={{ marginTop: 10, width: '100%', background: 'transparent', color: '#b3261e', border: '1.5px solid #e3b4ae', borderRadius: T.radius, padding: 14, fontWeight: 700, fontSize: 15, cursor: 'pointer', fontFamily: T.body }}>
+          Remover bloqueio
+        </button>
+      ) : (
+        <div style={{ marginTop: 10, border: '1.5px solid #e3b4ae', background: '#FDF1EF', borderRadius: T.radius, padding: 14 }}>
+          <div style={{ fontSize: 14, color: T.ink, fontWeight: 600, lineHeight: 1.45 }}>
+            Remover o bloqueio {sd === ed ? 'deste dia' : `${days} (todos os dias)`}? O horário volta a ficar livre pras clientes.
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <button onClick={() => setConfirming(false)} disabled={busy} style={{ flex: 1, background: T.surface, color: T.ink, border: `1px solid ${T.line}`, borderRadius: T.radius, padding: 12, fontWeight: 700, fontSize: 14.5, cursor: 'pointer', fontFamily: T.body }}>Voltar</button>
+            <button onClick={async () => { setBusy(true); try { await onRemove() } finally { setBusy(false) } }} disabled={busy}
+              style={{ flex: 1, background: '#b3261e', color: '#fff', border: 'none', borderRadius: T.radius, padding: 12, fontWeight: 800, fontSize: 14.5, cursor: busy ? 'wait' : 'pointer', fontFamily: T.body }}>
+              {busy ? 'Removendo…' : 'Sim, remover'}
+            </button>
+          </div>
+        </div>
+      )}
     </SheetShell>
   )
 }

@@ -11,8 +11,9 @@ declare global {
 }
 
 export function botAuth(req: Request, res: Response, next: NextFunction): void {
-  const key = process.env.BOT_API_KEY
-  const sent = req.headers['x-api-key'] ?? req.headers['apikey']
+  // trim: espaço/quebra de linha colado sem querer na variável do Railway não derruba o bot
+  const key = process.env.BOT_API_KEY?.trim()
+  const sent = String(req.headers['x-api-key'] ?? req.headers['apikey'] ?? '').trim()
   if (key && sent === key) { next(); return }
   res.status(401).json({ error: 'Não autorizado' })
 }

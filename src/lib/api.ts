@@ -127,6 +127,8 @@ export const api = {
     },
     create: (data: { start_date: string; end_date: string; start_time: string; end_time: string; reason: string }) =>
       req<TimeBlock>('POST', '/blocks', data),
+    update: (id: number, data: { start_date: string; end_date: string; start_time: string; end_time: string; reason: string }) =>
+      req<TimeBlock>('PATCH', `/blocks/${id}`, data),
     remove: (id: number) => req<void>('DELETE', `/blocks/${id}`),
   },
 }
@@ -238,6 +240,8 @@ export interface PixInfo {
   mode?: 'mercadopago' | 'pix_manual'
   pix_key?: string | null          // PIX manual: chave da dona
   receiver_name?: string | null    // PIX manual: nome do recebedor
+  owner_chat_url?: string | null   // PIX manual: wa.me da dona (mandar o comprovante)
+  bot_chat_url?: string | null     // PIX manual: wa.me do bot (lê o comprovante)
   amount: number
   pix_code: string | null
   pix_manual?: boolean
@@ -268,6 +272,8 @@ export interface PaymentStatus {
   mode: 'mercadopago' | 'pix_manual' | null
   pix_key: string | null
   receiver_name: string | null
+  owner_chat_url: string | null
+  bot_chat_url: string | null
 }
 
 export interface ReceiptUploadResult {

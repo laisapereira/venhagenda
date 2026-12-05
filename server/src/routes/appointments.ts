@@ -2,10 +2,10 @@ import { Router } from 'express'
 import { pool } from '../db.js'
 import { requireAuth, optionalAdmin } from '../middleware/auth.js'
 import { resolveTenant } from '../utils.js'
-import { notifyAppt } from '../lib/whatsapp.js'
+import { botChatUrl, notifyAppt, ownerChatUrl } from '../lib/whatsapp.js'
 import {
   createBooking, cancelByClient, confirmDepositByOwner, confirmDepositByReceipt, followUpReceipt,
-  getTenantSettings, timeBRT, type CreatedVia,
+  getTenantSettings, normalizeBRPhone, timeBRT, type CreatedVia,
 } from '../lib/booking.js'
 import { MAX_RECEIPT_BYTES, detectReceiptMime, readReceipt, receiptReaderEnabled } from '../lib/receiptReader.js'
 
@@ -109,7 +109,7 @@ appointmentsRouter.get('/client', async (req, res) => {
     const tenantId = await resolveTenant(studio)
     if (!tenantId) { res.status(404).json({ error: 'Estúdio não encontrado.' }); return }
 
-    const rawPhone = phone.replace(/\D/g, '')
+    const rawPhone = normalizeBRPhone(phone)
     let sql = `
       SELECT a.id, a.date::TEXT, a.start_time::TEXT, a.end_time::TEXT, a.status,
              a.services->0->>'name'             AS service_name,
@@ -176,6 +176,8 @@ appointmentsRouter.post('/', optionalAdmin, async (req, res) => {
         amount:     result.payment.amount,
         pix_key:    result.payment.pixKey ?? null,
         receiver_name: result.payment.receiverName ?? null,
+        owner_chat_url: result.payment.ownerChatUrl ?? null,
+        bot_chat_url: result.payment.botChatUrl ?? null,
         pix_code:   result.payment.pixCode,
         pix_qr_base64: result.payment.pixQrBase64,
         ticket_url: result.payment.ticketUrl,
@@ -195,7 +197,7 @@ appointmentsRouter.get('/:id/payment', async (req, res) => {
   if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) { res.status(404).json({ error: 'Não encontrado.' }); return }
   const { rows } = await pool.query(
     `SELECT a.status AS appointment_status, p.status, p.amount, p.pix_qr_code, p.pix_qr_base64,
-            p.ticket_url, p.expires_at, p.provider, t.pix_key, t.pix_receiver_name,
+            p.ticket_url, p.expires_at, p.provider, t.pix_key, t.pix_receiver_name, t.notification_phone,
             t.name AS studio_name, t.slug AS studio_slug, a.date::TEXT AS date,
             LEFT(a.start_time::TEXT, 5) AS start_time, a.total_price, c.name AS client_name,
             (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
@@ -221,6 +223,9 @@ appointmentsRouter.get('/:id/payment', async (req, res) => {
     mode: r.provider === 'pix_manual' ? 'pix_manual' : r.provider ? 'mercadopago' : null,
     pix_key: r.provider === 'pix_manual' ? r.pix_key : null,
     receiver_name: r.provider === 'pix_manual' ? r.pix_receiver_name : null,
+    // PIX manual: a cliente manda o comprovante direto pra dona
+    owner_chat_url: r.provider === 'pix_manual' ? ownerChatUrl(r.notification_phone, { date: r.date, startTime: r.start_time }) : null,
+    bot_chat_url: r.provider === 'pix_manual' ? botChatUrl({ date: r.date, startTime: r.start_time }) : null,
   })
 })
 

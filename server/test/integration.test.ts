@@ -597,7 +597,7 @@ test('PIX manual: reserva com a chave da dona, comprovante confirma, repetido é
   await http('PATCH', '/api/config', { deposit_percent: 0, payment_mode: 'mercadopago', payment_timeout_min: 30 }, admin())
 })
 
-test('PIX manual pelo link: dona recebe a reserva com link de um toque, cliente anexa o comprovante no site ou manda PDF pro bot', async () => {
+test('PIX manual: comprovante anexado no link (IA confere) ou mandado pra dona; aviso 15 min antes do prazo', async () => {
   await http('PATCH', '/api/config', {
     deposit_percent: 50, payment_mode: 'pix_manual', payment_timeout_min: 60,
     pix_key: '123.456.789-01', pix_receiver_name: 'Michelle Correia da Silva', pix_bank: 'Nubank',
@@ -611,7 +611,8 @@ test('PIX manual pelo link: dona recebe a reserva com link de um toque, cliente 
   assert.equal(r.status, 201, JSON.stringify(r.body))
   await new Promise(res => setTimeout(res, 150))
   const toClient = sent.find(m => m.number === '5571999990050')
-  assert.ok(toClient?.text.includes(`https://venhagenda.test/pagar/${r.body.id}`), toClient?.text)
+  assert.ok(toClient?.text.includes("mandar o comprovante aqui nesta conversa") && !toClient.text.includes("/pagar/"), toClient?.text)
+  assert.equal(r.body.payment.owner_chat_url?.startsWith(`https://wa.me/${OWNER}?text=`), true)
   const toOwner = sent.find(m => m.number === OWNER)
   assert.ok(toOwner?.text.includes('Reserva aguardando sinal'), toOwner?.text)
   assert.ok(toOwner?.text.includes(`https://venhagenda.test/${SLUG}/admin?appt=${r.body.id}`), 'link de um toque pro painel')
@@ -627,7 +628,10 @@ test('PIX manual pelo link: dona recebe a reserva com link de um toque, cliente 
   assert.equal(page.body.client_first_name, 'Eva')
   assert.equal(page.body.pix_key, '123.456.789-01')
   assert.equal(page.body.amount, 20)
-  assert.ok(!JSON.stringify(page.body).includes('71999990050'), 'não expõe o telefone')
+  assert.ok(!JSON.stringify(page.body).includes('71999990050'), 'não expõe o telefone da cliente')
+  assert.ok(page.body.owner_chat_url.startsWith(`https://wa.me/${OWNER}?text=`))
+  assert.ok(page.body.bot_chat_url.startsWith('https://wa.me/5571900001111?text='), 'site manda pro WhatsApp do bot')
+  assert.ok(r.body.payment.bot_chat_url?.startsWith('https://wa.me/5571900001111?text='))
 
   // 2) anexou algo que não é imagem nem PDF
   const txt = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: Buffer.from('oi').toString('base64'), mime: 'text/plain' })
@@ -646,7 +650,29 @@ test('PIX manual pelo link: dona recebe a reserva com link de um toque, cliente 
   assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Comprovante pra conferir') && m.text.includes(`?appt=${r.body.id}`)))
   assert.equal(visionCalls.at(-1).messages[1].content[0].type, 'image_url', 'imagem vai como image_url')
 
+  // 3b) não confirmou → prazo do sinal foi estendido (dona tem tempo de conferir)
+  const held = (await pool.query('SELECT expires_at FROM payments WHERE appointment_id = $1', [r.body.id])).rows[0].expires_at
+  assert.ok(new Date(held).getTime() > Date.now() + 110 * 60 * 1000, 'segurou o horário ~2 h')
+  assert.match(wrongBank.body.message, /segurei seu horário até as/)
+
+  // 3c) PIX agendado: não confirma, avisa a dona
+  nextReading = { ...nextReading, receiver_bank: 'NU PAGAMENTOS - IP', is_scheduled: true, e2e_id: null }
+  sent.length = 0
+  const sched = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
+  assert.equal(sched.body.status, 'scheduled', JSON.stringify(sched.body))
+  assert.equal(sched.body.confirmed, false)
+  assert.match(sched.body.message, /PIX agendado/)
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('PIX agendado')))
+
+  // 3d) comprovante com data de antes da reserva: barra e manda pra dona
+  nextReading = { ...nextReading, is_scheduled: false, e2e_id: 'E55555555202611301010uuuuuuuuuuu', paid_at: '01/11/2026 10:00' }
+  const old = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
+  assert.equal(old.body.status, 'mismatch', JSON.stringify(old.body))
+  assert.ok(old.body.details.some((d: string) => d.includes('antes da reserva')))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r.body.id])).rows[0].status, 'pending')
+
   // 4) print certo → confirma na hora, avisa as duas
+  nextReading = { ...nextReading, paid_at: brNow() }
   nextReading = { ...nextReading, receiver_bank: 'NU PAGAMENTOS - IP', e2e_id: 'E33333333202611301010wwwwwwwwwww' }
   sent.length = 0
   const ok = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
@@ -669,11 +695,85 @@ test('PIX manual pelo link: dona recebe a reserva com link de um toque, cliente 
   assert.equal(visionCalls.at(-1).messages[1].content[0].type, 'file', 'PDF vai como arquivo')
   assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r2.body.id])).rows[0].status, 'confirmed')
 
+  // 5a) sem leitura automática (sem OPENAI_API_KEY): cliente recebe o WhatsApp da dona; bot indica a dona
+  const key = process.env.OPENAI_API_KEY
+  delete process.env.OPENAI_API_KEY
+  sent.length = 0
+  const r3 = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Gi', client_phone: '71999990053', service_id: 3, date: futureDate(6), start_time: '16:00', created_via: 'website',
+  })
+  assert.equal(r3.status, 201, JSON.stringify(r3.body))
+  await new Promise(res => setTimeout(res, 150))
+  assert.ok(sent.some(m => m.number === '5571999990053' && m.text.includes(`https://wa.me/${OWNER}?text=`) && !m.text.includes('/pagar/')))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Ela vai te mandar o comprovante')))
+  sent.length = 0
+  const before5 = visionCalls.length
+  const noAi = await bot('/receipt', { instance: 'central', phone: '5571999990053', message_id: 'img-noai', file_url: `${fakeBase}/files/comprovante.pdf` })
+  assert.equal(noAi.body.status, 'sent_to_owner', JSON.stringify(noAi.body))
+  assert.equal(visionCalls.length, before5, 'não chama a IA')
+  await new Promise(res => setTimeout(res, 100))
+  assert.ok(sent.some(m => m.number === '5571999990053' && m.text.includes(`https://wa.me/${OWNER}?text=`)))
+  process.env.OPENAI_API_KEY = key
+
+  // 5b) faltando 15 min pro prazo e a dona não confirmou → um aviso só
+  const { warnExpiringDeposits } = await import('../src/lib/booking.js')
+  await pool.query(`UPDATE payments SET expires_at = NOW() + INTERVAL '10 minutes', created_at = NOW() - INTERVAL '50 minutes' WHERE appointment_id = $1`, [r3.body.id])
+  sent.length = 0
+  assert.equal(await warnExpiringDeposits(), 1)
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Sinal ainda não confirmado') && m.text.includes(`?appt=${r3.body.id}`)))
+  assert.equal(await warnExpiringDeposits(), 0, 'não repete')
+
   // 6) foto qualquer de quem não tem sinal pendente: não gasta leitura
   const calls = visionCalls.length
   const random = await bot('/receipt', { instance: 'central', phone: '5571999990052', message_id: 'img-x', file_url: `${fakeBase}/files/comprovante.pdf` })
   assert.ok(['no_pending', 'no_tenant'].includes(random.body.status), JSON.stringify(random.body))
   assert.equal(visionCalls.length, calls)
 
+  await http('PATCH', '/api/config', { deposit_percent: 0, payment_mode: 'mercadopago', payment_timeout_min: 30 }, admin())
+})
+
+test('bloqueio: dona edita (datas/horário/motivo) e remove; horário volta a ficar livre', async () => {
+  const day = futureDate(8)
+  const b = await http('POST', '/api/blocks', { start_date: day, end_date: day, start_time: '14:00', end_time: '15:00', reason: 'Médico' }, admin())
+  assert.equal(b.status, 201, JSON.stringify(b.body))
+
+  const bad = await http('PATCH', `/api/blocks/${b.body.id}`, { start_date: day, end_date: day, start_time: '16:00', end_time: '15:00', reason: 'x' }, admin())
+  assert.equal(bad.status, 400)
+  assert.equal((await http('PATCH', `/api/blocks/${b.body.id}`, { start_date: day, end_date: day, start_time: '14:00', end_time: '16:00', reason: 'x' })).status, 401)
+
+  const up = await http('PATCH', `/api/blocks/${b.body.id}`, { start_date: day, end_date: futureDate(9), start_time: '14:00', end_time: '16:00', reason: 'Consulta' }, admin())
+  assert.equal(up.status, 200, JSON.stringify(up.body))
+  assert.equal(up.body.reason, 'Consulta')
+  assert.equal(String(up.body.end_time).slice(0, 5), '16:00')
+
+  assert.equal((await http('DELETE', `/api/blocks/${b.body.id}`, undefined, admin())).status, 204)
+  const list = await http('GET', `/api/blocks?start=${day}&end=${futureDate(9)}`, undefined, admin())
+  assert.ok(!list.body.blocks.some((x: any) => x.id === b.body.id))
+})
+
+test('telefone sem o 9 (conta antiga de WhatsApp) é a mesma cliente do site', async () => {
+  const { normalizeBRPhone } = await import('../src/lib/booking.js')
+  assert.equal(normalizeBRPhone('557193022817'), '5571993022817')
+  assert.equal(normalizeBRPhone('(71) 99302-2817'), '5571993022817')
+  assert.equal(normalizeBRPhone('7193022817'), '5571993022817')
+  assert.equal(normalizeBRPhone('557133221100'), '557133221100', 'fixo não ganha 9')
+
+  await http('PATCH', '/api/config', {
+    deposit_percent: 50, payment_mode: 'pix_manual', payment_timeout_min: 60,
+    pix_key: '123.456.789-01', pix_receiver_name: 'Michelle Correia da Silva', pix_bank: '',
+  }, admin())
+  // agendou no site COM o 9
+  const r = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Laís', client_phone: '(71) 99302-2817', service_id: 3, date: futureDate(7), start_time: '10:00', created_via: 'website',
+  })
+  assert.equal(r.status, 201, JSON.stringify(r.body))
+  // comprovante chega pelo WhatsApp SEM o 9
+  nextReading = { is_pix_receipt: true, receiver_name: 'MICHELLE C S CORREIA', amount: 10, paid_at: brNow(), e2e_id: 'E66666666202612041010tttttttttttt' }
+  const viaBot = await bot('/receipt', { instance: 'central', phone: '557193022817', message_id: 'img-sem9', file_url: `${process.env.UAZAPI_URL}/files/comprovante.pdf` })
+  assert.equal(viaBot.body.status, 'ok', JSON.stringify(viaBot.body))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r.body.id])).rows[0].status, 'confirmed')
+  // área da cliente acha digitando sem o 9 também
+  const mine = await http('POST', '/api/client/appointments', { phone: '7193022817' })
+  assert.ok(mine.body.appointments.some((a: any) => a.id === r.body.id))
   await http('PATCH', '/api/config', { deposit_percent: 0, payment_mode: 'mercadopago', payment_timeout_min: 30 }, admin())
 })

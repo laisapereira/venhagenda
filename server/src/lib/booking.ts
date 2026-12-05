@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg'
 import { pool } from '../db.js'
 import { decryptSecret } from './secrets.js'
 import { cancelPayment, createPixPayment, getPayment, type MpPayment } from './mercadopago.js'
-import { formatPhone, notifyAppt, notifyClient, ownerApptLink, sendText, type ApptInfo, type SendMeta } from './whatsapp.js'
+import { formatPhone, notifyAppt, notifyClient, botChatUrl, ownerApptLink, ownerChatUrl, sendText, type ApptInfo, type SendMeta } from './whatsapp.js'
 
 // Regras de agendamento num lugar só — usadas pelo site (/book), painel, API
 // pública e pelo bot (/api/bot/turn). O LLM do n8n nunca marca horário: ele só
@@ -100,6 +100,8 @@ export interface PaymentInfo {
   amount: number
   pixKey?: string | null         // pix_manual: chave do banco da dona
   receiverName?: string | null   // pix_manual: nome do recebedor
+  ownerChatUrl?: string | null   // pix_manual: wa.me da dona pra mandar o comprovante
+  botChatUrl?: string | null     // pix_manual: wa.me do bot (lê o comprovante) — caminho principal no site
   pixCode: string | null
   pixQrBase64: string | null
   ticketUrl: string | null
@@ -128,9 +130,17 @@ const fail = (status: number, code: string, error: string): BookingResult => ({ 
 
 const SVC_COLS = 'id, slug, name, duration, price, emoji, color, reminder_days_before'
 
+/**
+ * Telefone canônico: 55 + DDD + número, celular SEMPRE com o 9.
+ * Contas antigas de WhatsApp chegam sem o 9 (557193022817) e no site a cliente digita
+ * com ele (5571993022817): sem isso, viram duas pessoas (migration 010 acertou o legado).
+ * Celular = número local começando com 6–9; fixo (2–5) fica como está.
+ */
 export function normalizeBRPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, '')
-  return digits.length === 10 || digits.length === 11 ? `55${digits}` : digits
+  let d = phone.replace(/\D/g, '')
+  if (d.length === 10 || d.length === 11) d = `55${d}`
+  if (d.length === 12 && d.startsWith('55') && /[6-9]/.test(d[4])) d = `${d.slice(0, 4)}9${d.slice(4)}`
+  return d
 }
 
 export async function createBooking(input: BookingInput): Promise<BookingResult> {
@@ -269,6 +279,8 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
       [input.tenantId, apptId, depositAmount, expiresAt])
     payment = {
       mode: 'pix_manual', amount: depositAmount, pixKey: settings.pixKey, receiverName: settings.pixReceiverName,
+      ownerChatUrl: ownerChatUrl(settings.notifPhone, { date: input.date, startTime }),
+      botChatUrl: botChatUrl({ date: input.date, startTime }),
       pixCode: null, pixQrBase64: null, ticketUrl: null,
       expiresAt: expiresAt.toISOString(), payUntil: timeBRT(expiresAt),
     }
@@ -316,6 +328,7 @@ export async function createBooking(input: BookingInput): Promise<BookingResult>
     ...(payment ? {
       pixCode: payment.pixCode ?? undefined, payUntil: payment.payUntil,
       pixKey: payment.pixKey ?? undefined, pixReceiverName: payment.receiverName ?? undefined,
+      ownerPhone: settings.notifPhone,
     } : {}),
   }
   const meta: SendMeta = { tenantId: settings.id, kind: 'notification', customerId, appointmentId: apptId, instance: settings.instance }
@@ -495,6 +508,7 @@ export interface ReceiptReading {
   payer_name?: string | null
   receiver_bank?: string | null    // instituição de destino ("Nu Pagamentos S.A.")
   receiver_key?: string | null     // chave de destino, às vezes mascarada ("•••.456.789-••")
+  is_scheduled?: boolean | null    // PIX AGENDADO: ainda não saiu da conta (não confirma)
 }
 
 const NAME_STOP = new Set(['da', 'de', 'do', 'das', 'dos', 'e'])
@@ -596,7 +610,7 @@ function parseBRDateTime(v: string | null | undefined): Date | null {
 
 export type ReceiptResult =
   | { ok: true; outcome: PaymentOutcome; amount: number; appointment: { date: string; startTime: string; services: string } }
-  | { ok: false; reason: 'not_receipt' | 'no_pending' | 'mismatch' | 'reused' | 'unreadable'; details: string[]; appointmentId?: string }
+  | { ok: false; reason: 'not_receipt' | 'no_pending' | 'mismatch' | 'reused' | 'unreadable' | 'scheduled'; details: string[]; appointmentId?: string }
 
 /**
  * Confere o comprovante lido e confirma o sinal. `appointmentId` restringe a um
@@ -628,6 +642,13 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
   const paidAt = parseBRDateTime(reading.paid_at)
   const e2e = String(reading.e2e_id ?? '').replace(/\s/g, '')
 
+  // PIX agendado (ou com data futura): o dinheiro ainda não saiu. Não confirma; a dona acompanha.
+  const latest = Date.now() + 10 * 60 * 1000
+  if (reading.is_scheduled || (paidAt && paidAt.getTime() > latest)) {
+    const when = paidAt ? ` pra ${paidAt.toLocaleString('pt-BR', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''
+    return { ok: false, reason: 'scheduled', details: [`PIX agendado${when}, ainda não foi pago`], appointmentId: pay.appointment_id }
+  }
+
   if (!e2e || e2e.length < 20) details.push('ID da transação não está legível')
   if (amount == null) details.push('valor não está legível')
   else if (amount + 0.009 < Number(pay.amount)) details.push(`valor ${formatBRL(amount)} menor que o sinal de ${formatBRL(Number(pay.amount))}`)
@@ -644,9 +665,10 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
   if (!paidAt) details.push('data/hora não estão legíveis')
   else {
     const earliest = new Date(pay.created_at).getTime() - 10 * 60 * 1000   // tolerância de relógio
-    const latest = Date.now() + 10 * 60 * 1000
-    if (paidAt.getTime() < earliest) details.push('comprovante é de antes da reserva')
-    if (paidAt.getTime() > latest) details.push('data do comprovante no futuro')
+    if (paidAt.getTime() < earliest) {
+      const when = paidAt.toLocaleString('pt-BR', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+      details.push(`comprovante é de ${when}, antes da reserva (pode ser de outro pagamento)`)
+    }
   }
   if (details.length) {
     const unreadable = details.every(d => d.includes('legível'))
@@ -711,10 +733,36 @@ export async function followUpReceipt(
     case 'reused':
       await tellOwner('Comprovante repetido', [summary, 'esse ID de transação já confirmou outro sinal'])
       return 'Esse comprovante já foi usado em outro agendamento 🤔 Se foi engano, manda o comprovante do PIX desse horário.'
-    case 'mismatch':
-      await tellOwner('Comprovante pra conferir', [...result.details, summary])
-      return `Hmm, algo não bateu no comprovante: ${result.details.join('; ')}. Passei pra ${t.name} conferir — assim que ela ver o PIX, seu horário é confirmado 💅`
+    case 'mismatch': {
+      const until = await holdForOwnerReview(result.appointmentId)
+      await tellOwner('Comprovante pra conferir', [...result.details, summary, ...(until ? [`segurei o horário até as ${until} pra você conferir`] : [])])
+      return `Hmm, algo não bateu no comprovante: ${result.details.join('; ')}. Passei pra ${t.name} conferir` +
+        (until ? ` e segurei seu horário até as *${until}*` : '') + ` — assim que ela ver o PIX, seu horário é confirmado 💅`
+    }
+    case 'scheduled': {
+      const until = await holdForOwnerReview(result.appointmentId)
+      await tellOwner('PIX agendado (ainda não caiu)', [...result.details, summary, ...(until ? [`segurei o horário até as ${until}`] : [])])
+      return `Esse comprovante é de um *PIX agendado* 📅 — o dinheiro ainda não saiu da sua conta, então ainda não dá pra confirmar.` +
+        (until ? ` Segurei seu horário até as *${until}*.` : '') +
+        ` Se puder, faça o PIX *na hora* e me manda o novo comprovante. Avisei a ${t.name} também 💅`
+    }
   }
+}
+
+/**
+ * Comprovante foi pra dona conferir: estende o prazo do sinal (pra o horário não ser
+ * liberado enquanto ela confere) — +2 h, sem passar de 30 min antes do atendimento.
+ * Devolve o novo prazo "HH:MM" ou null (sinal já vencido/pago, ou não deu pra estender).
+ */
+export async function holdForOwnerReview(appointmentId?: string): Promise<string | null> {
+  if (!appointmentId) return null
+  const { rows } = await pool.query(
+    `UPDATE payments p SET expires_at = GREATEST(p.expires_at,
+        LEAST(NOW() + INTERVAL '2 hours', ((a.date + a.start_time) AT TIME ZONE $2) - INTERVAL '30 minutes'))
+       FROM appointments a
+      WHERE p.appointment_id = a.id AND a.id = $1 AND p.status = 'pending' AND a.status = 'pending'
+      RETURNING p.expires_at`, [appointmentId, TZ])
+  return rows[0] ? timeBRT(new Date(rows[0].expires_at)) : null
 }
 
 // ── prazo do sinal vencido (cron a cada minuto) ───────────────────────────────
@@ -782,6 +830,45 @@ export async function expireOverduePayments(): Promise<number> {
     }
   }
   return expired
+}
+
+/**
+ * PIX manual: ~15 min antes do prazo, se a dona ainda não confirmou o sinal, avisa ela
+ * (a cliente pode ter mandado o comprovante e ela não viu). Um aviso por reserva:
+ * o próprio registro em `messages` serve de controle.
+ */
+// Reforço em memória: se a gravação em messages falhar, não manda de novo nesse processo
+const warnedExpiring = new Set<string>()
+export const EXPIRING_TITLE = '⌛ *Sinal ainda não confirmado*'
+export async function warnExpiringDeposits(): Promise<number> {
+  const { rows } = await pool.query(
+    `SELECT p.tenant_id, p.amount, p.expires_at, a.id, a.customer_id, a.date::TEXT AS date,
+            LEFT(a.start_time::TEXT, 5) AS start_time, a.total_price, c.name, c.phone,
+            (SELECT string_agg(e.value->>'name', ' + ' ORDER BY e.ordinality)
+               FROM jsonb_array_elements(a.services) WITH ORDINALITY e) AS service_names
+       FROM payments p
+       JOIN appointments a ON a.id = p.appointment_id AND a.status = 'pending'
+       JOIN customers    c ON c.id = a.customer_id
+      WHERE p.provider = 'pix_manual' AND p.status = 'pending'
+        AND p.expires_at > NOW() AND p.expires_at <= NOW() + INTERVAL '15 minutes'
+        AND p.created_at < NOW() - INTERVAL '5 minutes'
+        AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.appointment_id = a.id AND m.body LIKE $1)
+      LIMIT 50`, [`${EXPIRING_TITLE}%`])
+  let sent = 0
+  for (const r of rows) {
+    if (warnedExpiring.has(r.id)) continue
+    warnedExpiring.add(r.id)
+    const settings = await getTenantSettings(r.tenant_id)
+    if (!settings?.notifPhone) continue
+    await notifyAppt('deposit_expiring', {
+      clientName: r.name, clientPhone: r.phone, serviceName: r.service_names, totalPrice: Number(r.total_price),
+      date: r.date, startTime: r.start_time, depositAmount: Number(r.amount),
+      payUntil: timeBRT(new Date(r.expires_at)), appointmentId: r.id,
+    }, settings.notifPhone, settings.slug, {
+      tenantId: settings.id, kind: 'notification', customerId: r.customer_id, appointmentId: r.id, instance: settings.instance,
+    }).then(() => { sent++ }).catch(err => console.error('[whatsapp] deposit_expiring failed:', err))
+  }
+  return sent
 }
 
 // ── cancelamento pela cliente (bot e área da cliente) ─────────────────────────

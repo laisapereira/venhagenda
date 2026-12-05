@@ -6,7 +6,7 @@ import {
   followUpReceipt, normalizeBRPhone, receiptSummary, timeBRT, todayBRT, type ReceiptReading, type TenantSettings,
 } from '../lib/booking.js'
 import { detectReceiptMime, fetchReceiptFile, readReceipt, receiptReaderEnabled } from '../lib/receiptReader.js'
-import { depositRequestText, formatDate, formatPhone, formatPrice, sendText } from '../lib/whatsapp.js'
+import { depositRequestText, formatDate, formatPhone, formatPrice, ownerChatUrl, sendText } from '../lib/whatsapp.js'
 
 // Fronteira do híbrido: o n8n cuida do canal e da IA (webhook UazAPI, áudio →
 // texto, LLM que interpreta a mensagem) e chama SÓ estas rotas. Banco, regras
@@ -380,7 +380,7 @@ async function runAction(t: TenantSettings, phone: string, pushName: string, tex
           date: a.date, startTime: a.startTime, depositAmount: a.depositAmount,
           pixCode: result.payment.pixCode ?? undefined, payUntil: result.payment.payUntil,
           pixKey: result.payment.pixKey ?? undefined, pixReceiverName: result.payment.receiverName ?? undefined,
-          appointmentId: a.id,
+          appointmentId: a.id, ownerPhone: t.notifPhone,
         }, t.name) }
       }
       const what = s.intent === 'remarcar' ? 'Remarquei' : 'Agendei'
@@ -488,6 +488,20 @@ botRouter.post('/receipt', async (req, res) => {
       const first = t.name.split(/\s+/)[0]
       await reply(`Recebi sua imagem 📷 Se quiser falar com a ${t.name} sobre ela, é só escrever "falar com a ${first}".`)
       res.json({ status: 'no_pending' }); return
+    }
+
+    // Sem leitura automática configurada: quem confere é a dona. O bot só mostra pra onde mandar.
+    if (!req.body.reading && !receiptReaderEnabled()) {
+      const { rows: ap } = await pool.query(
+        `SELECT a.date::TEXT AS date, LEFT(a.start_time::TEXT, 5) AS start_time
+           FROM payments p JOIN appointments a ON a.id = p.appointment_id JOIN customers c ON c.id = a.customer_id
+          WHERE c.phone = $1 AND p.tenant_id = $2 AND p.provider = 'pix_manual' AND p.status IN ('pending', 'expired')
+          ORDER BY (p.status = 'pending') DESC, p.created_at DESC LIMIT 1`, [phone, tenantId])
+      const chat = ap[0] ? ownerChatUrl(t.notifPhone, { date: ap[0].date, startTime: ap[0].start_time }) : null
+      await reply(chat
+        ? `Obrigada! 🙏 Quem confere o sinal é a própria *${t.name}*: encaminha esse comprovante pro WhatsApp dela 👇\n${chat}\n\nAssim que ela confirmar, eu te aviso aqui ✅`
+        : `Obrigada! 🙏 Encaminha esse comprovante pra *${t.name}* conferir. Assim que ela confirmar, eu te aviso aqui ✅`)
+      res.json({ status: 'sent_to_owner' }); return
     }
 
     let reading: ReceiptReading

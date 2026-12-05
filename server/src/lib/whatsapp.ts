@@ -1,4 +1,5 @@
 import { pool } from '../db.js'
+import { receiptReaderEnabled } from './receiptReader.js'
 
 const BASE          = process.env.UAZAPI_URL
 const TOKEN         = process.env.UAZAPI_TOKEN
@@ -9,6 +10,7 @@ const DEMO_TENANT_IDS = new Set((process.env.DEMO_TENANT_IDS ?? '').split(',').m
 
 type ApptEvent   = 'new' | 'reschedule' | 'cancel' | 'client_cancel' | 'late_payment'
   | 'deposit_pending'   // PIX manual: reserva feita, sinal ainda não conferido (link de um toque pra confirmar)
+  | 'deposit_expiring'  // PIX manual: faltam ~15 min pro prazo e a dona ainda não confirmou
 
 /** Link do agendamento no painel (abre direto o detalhe) e da página de pagamento da cliente. */
 export function ownerApptLink(slug: string, appointmentId?: string): string | null {
@@ -18,6 +20,30 @@ export function ownerApptLink(slug: string, appointmentId?: string): string | nu
 export function payLink(appointmentId: string): string | null {
   return SITE_BASE_URL ? `${SITE_BASE_URL}/pagar/${appointmentId}` : null
 }
+/**
+ * wa.me da dona com a mensagem pronta: no PIX manual a cliente manda o comprovante
+ * direto pra ela (é o que as clientes já fazem) e a dona confirma no painel.
+ */
+export function ownerChatUrl(ownerPhone: string | null | undefined, appt: { date: string; startTime: string }): string | null {
+  const raw = (ownerPhone ?? '').replace(/\D/g, '')
+  const digits = raw.length === 10 || raw.length === 11 ? `55${raw}` : raw
+  if (digits.length < 12) return null
+  const text = `Oi! Segue o comprovante do sinal do meu horário de ${formatDate(appt.date)} às ${appt.startTime}`
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+}
+
+/**
+ * wa.me do bot com texto pronto: a cliente do site manda o comprovante na conversa do
+ * bot, que lê e confirma (mesmo caminho de quem agenda pelo WhatsApp). Só com leitura
+ * automática ligada e BOT_WHATSAPP_NUMBER definido.
+ */
+export function botChatUrl(appt: { date: string; startTime: string }): string | null {
+  const digits = (process.env.BOT_WHATSAPP_NUMBER ?? '').replace(/\D/g, '')
+  if (digits.length < 12 || !receiptReaderEnabled()) return null
+  const text = `Oi! Segue o comprovante do sinal do meu horário de ${formatDate(appt.date)} às ${appt.startTime}`
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+}
+
 export type ClientEvent =
   | 'confirmed' | 'rescheduled' | 'reminder' | 'client_cancelled'
   | 'deposit_requested'   // agendamento criado, falta pagar o sinal (manda o PIX)
@@ -52,6 +78,7 @@ export interface ApptInfo {
   payUntil?:     string   // HH:MM limite pra pagar
   whenLabel?:    string   // "amanhã" / "hoje" (lembrete)
   appointmentId?: string  // links: painel abre o detalhe (?appt=) e página /pagar/:id da cliente
+  ownerPhone?:   string | null  // PIX manual: a cliente manda o comprovante pra esse WhatsApp
 }
 
 function formatDate(iso: string): string {
@@ -154,7 +181,10 @@ export async function notifyAppt(
   } else if (event === 'deposit_pending') {
     const range = appt.endTime ? ` → ${appt.endTime}` : ''
     const confirm = ownerUrl ? `\n\nQuando o PIX cair na sua conta, toque aqui e aperte *Sinal recebido ✅*:\n👉 ${ownerUrl}` : ''
-    text = `⏳ *Reserva aguardando sinal*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n💰 ${price} · sinal ${formatPrice(appt.depositAmount ?? 0)}\n🕐 ${date} às ${appt.startTime}${range}\n⌛ Prazo: até as ${appt.payUntil ?? '?'}\n\nSe ela mandar o comprovante pelo link, eu confiro e confirmo sozinha.${confirm}`
+    text = `⏳ *Reserva aguardando sinal*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n💰 ${price} · sinal ${formatPrice(appt.depositAmount ?? 0)}\n🕐 ${date} às ${appt.startTime}${range}\n⌛ Prazo: até as ${appt.payUntil ?? '?'}\n\n${receiptReaderEnabled() ? 'Pedi pra ela mandar o comprovante pro bot: eu confiro e confirmo sozinha, você não precisa fazer nada. Se ela te mandar direto:' : 'Ela vai te mandar o comprovante aqui no WhatsApp.'}${confirm}\n\nSe ninguém confirmar até o prazo, o horário é liberado sozinho (te aviso 15 min antes).`
+  } else if (event === 'deposit_expiring') {
+    const confirm = ownerUrl ? `\n\nSe ela te mandou o comprovante e o PIX caiu, confirme agora:\n👉 ${ownerUrl}` : ''
+    text = `⌛ *Sinal ainda não confirmado*\n👤 ${appt.clientName}\n📱 ${phone}\n✨ ${appt.serviceName}\n🕐 ${date} às ${appt.startTime}\n💰 Sinal ${formatPrice(appt.depositAmount ?? 0)}\n\nO prazo acaba às *${appt.payUntil ?? '?'}*. Depois disso o horário é liberado sozinho.${confirm}`
   } else if (event === 'late_payment') {
     text = `⚠️ *Sinal pago depois do prazo*\n👤 ${appt.clientName}\n📱 ${phone}\n💰 ${formatPrice(appt.depositAmount ?? 0)}\n🗓️ ${date} às ${appt.startTime}\n\nO horário já tinha sido liberado e foi ocupado por outra cliente. Combine um novo horário com ela ou devolva o PIX pelo Mercado Pago.${link}`
   } else if (event === 'reschedule') {
@@ -185,11 +215,16 @@ export function depositRequestText(appt: ApptInfo, studioName: string): string {
   const date  = formatDate(appt.date)
   const until = appt.payUntil ? ` até as *${appt.payUntil}*` : ''
   if (appt.pixKey) {
-    // PIX manual: chave da dona + comprovante anexado no link (ou respondendo aqui)
-    const url = appt.appointmentId ? payLink(appt.appointmentId) : null
-    const send = url
-      ? `Depois, *anexe o comprovante* (print ou PDF) neste link que eu confirmo na hora ✅\n👉 ${url}\n\nSe preferir, pode responder essa mensagem com ele.`
-      : 'Depois é só *mandar o comprovante aqui* (print ou PDF) que eu confirmo na hora ✅'
+    // PIX manual: a cliente anexa o comprovante no link (a IA confere e confirma na hora).
+    // Sem leitura automática configurada, manda direto pro WhatsApp da dona, que confirma no painel.
+    // Caminho principal: responder ESTA conversa com o comprovante (muitas clientes são idosas:
+    // "compartilhar → WhatsApp → esta conversa" é o que elas já sabem fazer).
+    const chat = ownerChatUrl(appt.ownerPhone, appt)
+    const send = receiptReaderEnabled()
+      ? `Depois, é só *mandar o comprovante aqui nesta conversa* 📎 (print, foto ou PDF) que eu confiro e confirmo na hora ✅\n\n💡 No app do banco, toque em *Compartilhar comprovante* → *WhatsApp* → escolha esta conversa.`
+      : chat
+        ? `Depois, *mande o comprovante* pro WhatsApp da *${studioName}* 👇\n${chat}\n\nAssim que ela conferir, seu horário é confirmado e eu te aviso aqui ✅`
+        : `Depois, *mande o comprovante* pra *${studioName}*. Assim que ela conferir, seu horário é confirmado e eu te aviso aqui ✅`
     return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*, mas só fica *confirmado* com o sinal:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nFaça um PIX de *${formatPrice(appt.depositAmount ?? 0)}*${until}:\n🔑 Chave: *${appt.pixKey}*\n👤 ${appt.pixReceiverName ?? studioName}\n\n${send}`
   }
   return `${hi(appt, '💅')} Aqui é a assistente de agenda da *${studioName}*.\n\nSeu horário está *reservado*:\n✨ ${appt.serviceName}\n📅 ${date} às ${appt.startTime}\n\nPra confirmar, pague o sinal de *${formatPrice(appt.depositAmount ?? 0)}* via PIX${until}. Depois disso o horário é liberado.`

@@ -2,7 +2,7 @@ import cron from 'node-cron'
 import { pool } from '../db.js'
 import { sendText, notifyClient, formatPrice } from './whatsapp.js'
 import type { SendMeta } from './whatsapp.js'
-import { addDays, expireOverduePayments, todayBRT, TZ } from './booking.js'
+import { addDays, expireOverduePayments, todayBRT, TZ, warnExpiringDeposits } from './booking.js'
 
 const SITE_BASE_URL = process.env.SITE_BASE_URL
 
@@ -206,6 +206,8 @@ async function expirePayments() {
   try {
     const n = await expireOverduePayments()
     if (n) console.info(`[payments] ${n} sinal(is) vencido(s) — horários liberados`)
+    const w = await warnExpiringDeposits()
+    if (w) console.info(`[payments] ${w} aviso(s) de sinal perto do prazo`)
   } catch (err) {
     console.error('[payments] expiração falhou:', err)
   }

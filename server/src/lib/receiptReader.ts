@@ -18,7 +18,9 @@ const PROMPT = [
   ' "amount": valor em reais como número (ex: 40.5) ou null,',
   ' "paid_at": data e hora do pagamento no formato "DD/MM/AAAA HH:MM" ou null,',
   ' "e2e_id": ID da transação / identificador / ID E2E (normalmente começa com E e tem 32 caracteres), copiado exatamente, ou null,',
-  ' "payer_name": nome de quem PAGOU (origem / "de") ou null}',
+  ' "payer_name": nome de quem PAGOU (origem / "de") ou null,',
+  ' "is_scheduled": true se for um PIX AGENDADO / programado / "agendamento" (ainda não pago, com data de pagamento futura), senão false}',
+  'Em "paid_at" de um PIX agendado, use a data agendada.',
   'Não invente nem complete nada: se um campo não estiver legível, use null.',
 ].join('\n')
 

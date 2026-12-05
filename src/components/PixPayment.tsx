@@ -12,6 +12,8 @@ export interface PixPaymentInfo {
   pix_qr_base64?: string | null;
   expires_at: string;
   pay_until?: string | null;
+  owner_chat_url?: string | null;   // alternativa: mandar o comprovante pra dona
+  bot_chat_url?: string | null;     // principal: mandar o comprovante pro bot (ele lê e confirma)
 }
 
 const MAX_BYTES = 6 * 1024 * 1024;
@@ -129,16 +131,48 @@ export function PixPayment({ appointmentId, pay, studioName, serviceNames, when,
           </div>
 
           <div style={{ marginTop: 12, background: T.surface, border: `1px solid ${T.line}`, borderRadius: T.radiusSm, padding: "14px 16px", textAlign: "left" }}>
-            <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: T.inkSoft }}>2 · Anexe o comprovante aqui</div>
-            <p style={{ fontSize: 13.5, color: T.inkSoft, margin: "6px 0 0", lineHeight: 1.5 }}>
-              Tire um <strong style={{ color: T.ink }}>print</strong> da tela do comprovante (ou baixe o PDF) e anexe. A gente confere na hora.
-            </p>
             <input ref={fileRef} type="file" accept="image/*,application/pdf" style={{ display: "none" }}
               onChange={(e) => onFile(e.target.files?.[0])} />
-            <button onClick={() => fileRef.current?.click()} disabled={uploading}
-              style={{ marginTop: 12, width: "100%", background: T.primary, color: T.primaryInk, border: "none", borderRadius: T.radius, padding: 15, fontSize: 16, fontWeight: 800, cursor: uploading ? "wait" : "pointer", fontFamily: T.body, opacity: uploading ? 0.75 : 1 }}>
-              {uploading ? "Conferindo o comprovante…" : "Anexar comprovante"}
-            </button>
+            {pay.bot_chat_url ? (
+              // Principal: o mesmo caminho de quem agenda pelo WhatsApp (o bot lê e confirma)
+              <>
+                <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: T.inkSoft }}>2 · Mande o comprovante no WhatsApp</div>
+                <p style={{ fontSize: 13.5, color: T.inkSoft, margin: "6px 0 0", lineHeight: 1.5 }}>
+                  Toque no botão, e na conversa que abrir mande o <strong style={{ color: T.ink }}>comprovante</strong> (print, foto ou PDF).
+                  A gente confere e confirma na hora.
+                </p>
+                <a href={pay.bot_chat_url} target="_blank" rel="noreferrer"
+                  style={{ display: "block", boxSizing: "border-box", textAlign: "center", textDecoration: "none", marginTop: 12, width: "100%", background: "#25D366", color: "#fff", borderRadius: T.radius, padding: 15, fontSize: 16, fontWeight: 800, fontFamily: T.body }}>
+                  Mandar comprovante no WhatsApp
+                </a>
+                <p style={{ fontSize: 13, color: T.inkSoft, margin: "12px 0 0", textAlign: "center", lineHeight: 1.5 }}>
+                  Está no computador?{" "}
+                  <button onClick={() => fileRef.current?.click()} disabled={uploading}
+                    style={{ background: "none", border: "none", padding: 0, color: T.primary, fontWeight: 800, fontSize: 13, cursor: uploading ? "wait" : "pointer", fontFamily: T.body, textDecoration: "underline" }}>
+                    {uploading ? "Conferindo o comprovante…" : "Anexe o arquivo aqui"}
+                  </button>
+                </p>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: T.inkSoft }}>2 · Anexe o comprovante aqui</div>
+                <p style={{ fontSize: 13.5, color: T.inkSoft, margin: "6px 0 0", lineHeight: 1.5 }}>
+                  Tire um <strong style={{ color: T.ink }}>print</strong> da tela do comprovante (ou baixe o PDF) e anexe. A gente confere na hora.
+                </p>
+                <button onClick={() => fileRef.current?.click()} disabled={uploading}
+                  style={{ marginTop: 12, width: "100%", background: T.primary, color: T.primaryInk, border: "none", borderRadius: T.radius, padding: 15, fontSize: 16, fontWeight: 800, cursor: uploading ? "wait" : "pointer", fontFamily: T.body, opacity: uploading ? 0.75 : 1 }}>
+                  {uploading ? "Conferindo o comprovante…" : "Anexar comprovante"}
+                </button>
+              </>
+            )}
+            {!pay.bot_chat_url && pay.owner_chat_url && (
+              <p style={{ fontSize: 13, color: T.inkSoft, margin: "12px 0 0", textAlign: "center", lineHeight: 1.5 }}>
+                Não conseguiu anexar?{" "}
+                <a href={pay.owner_chat_url} target="_blank" rel="noreferrer" style={{ color: T.primary, fontWeight: 800 }}>
+                  Mande o comprovante pro WhatsApp da {studioName}
+                </a>
+              </p>
+            )}
             {result && (
               <div role="status" style={{ marginTop: 12, borderRadius: T.radiusSm, padding: "11px 13px", fontSize: 14, lineHeight: 1.5,
                 background: result.ok ? "#E6F2EA" : "#FFF7E6", color: result.ok ? "#1F5A36" : "#7A4A00",

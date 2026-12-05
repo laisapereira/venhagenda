@@ -81,13 +81,11 @@ Cada estúdio pode editar/adicionar serviços depois via `/:slug/admin/services`
 - Cron a cada minuto (`expireOverduePayments`): prazo vencido → consulta o MP mais uma vez (webhook perdido) → senão cancela o agendamento, cancela a cobrança no MP e avisa a cliente. Pagou depois do prazo: reconfirma se o horário ainda está livre; se não, `payments.status = 'refund_needed'` e a dona é avisada pra devolver.
 
 ### Sinal por PIX manual + comprovante (migration 008)
-- Pra quem não usa Mercado Pago: `tenants.payment_mode = 'pix_manual'` + `pix_key` + `pix_receiver_name` (nome como aparece no comprovante). Prazo pode ir até 240 min (MP: 5–30). Configurável no painel (⚙️ → Sinal via PIX → "PIX na minha chave").
-- **Caminho principal: link `/pagar/:id`** (vai no WhatsApp da cliente e é a tela de depois do agendamento no site): contador, chave PIX e **"Anexar comprovante"** (print ou PDF, base64 → `POST /api/appointments/:id/receipt`, público pelo UUID, rate limit 8/10 min). Confirma na hora na tela.
-- Pelo WhatsApp também funciona: quem responde o bot com imagem/PDF → o n8n só baixa pela UazAPI e manda `file_url` pra `POST /api/bot/receipt`. Sem sinal manual em aberto, a API nem lê (foto qualquer).
-- A leitura é **na API** (`server/src/lib/receiptReader.ts`, `OPENAI_API_KEY`, gpt-4o-mini; PDF vai como `file`, imagem como `image_url`): o modelo só **lê** `{is_pix_receipt, receiver_name, receiver_bank, receiver_key, amount, paid_at, e2e_id, payer_name}`. `confirmDepositByReceipt` (com `appointmentId` opcional) confere valor ≥ sinal, recebedor (1º nome + outro nome/inicial — bancos abreviam), data entre a reserva e agora, e o **ID E2E único** (`idx_payments_receipt_e2e`, vale entre estúdios). Desde a migration 009 também confere, **quando aparecem no comprovante**, o banco de destino (`tenants.pix_bank`, opcional; `bankMatches` entende "Nubank" ≈ "NU PAGAMENTOS - IP") e a chave de destino, mesmo mascarada (`keyMatches`: "•••.456.789-••", "mi****@icloud.com").
-- Bateu: `settleDeposit` confirma, avisa a cliente e a dona (com o ID, pedindo pra conferir no extrato — sem API do banco não dá pra provar que caiu). Não bateu / repetido / sem sinal pendente: avisa a dona (entra em `handoffs`, sem pausar o bot). Ilegível: pede print melhor.
-- Pós-conferência é um lugar só (`followUpReceipt`): texto pra cliente + aviso pra dona quando não bate.
-- **A cliente costuma mandar o comprovante pra própria manicure** — por isso, no PIX manual, a dona recebe na hora da reserva o aviso "⏳ Reserva aguardando sinal" com link de um toque `/:slug/admin?appt=ID` (abre o detalhe; se precisar logar, volta pro link) → botão "Sinal recebido ✅" → `PATCH /api/appointments/:id/deposit-paid`.
+- Pra quem não usa Mercado Pago (a piloto não quer MP): `tenants.payment_mode = 'pix_manual'` + `pix_key` + `pix_receiver_name` (+ `pix_bank`, migration 009). Prazo até 240 min (MP: 5–30). Painel: ⚙️ → Sinal via PIX → "PIX na minha chave".
+- **Sem API do banco, ninguém prova que o PIX caiu** — comprovante é imagem. A IA confere consistência; a dona fica de reserva. Dois modos, escolhidos por `OPENAI_API_KEY` (`receiptReaderEnabled()`):
+  - **Com a chave (padrão):** a mensagem do PIX pede pra cliente **responder a própria conversa do bot com o comprovante** (muitas clientes são idosas: "Compartilhar → WhatsApp" é o que sabem fazer) → n8n baixa → `/api/bot/receipt` lê. No site/página `/pagar/:id` há também **"Anexar comprovante"** (print/PDF → `POST /api/appointments/:id/receipt`, público pelo UUID, rate limit 8/10 min). `receiptReader.ts` (gpt-4o-mini; PDF como `file`, imagem como `image_url`) só **lê**; `confirmDepositByReceipt` confere valor ≥ sinal, recebedor (1º nome + outro/inicial), banco (`bankMatches`), chave mascarada (`keyMatches`), data entre a reserva e agora e **ID E2E único** (`idx_payments_receipt_e2e`). Bateu → `settleDeposit` confirma e avisa as duas (dona: "confira no extrato"). Não bateu/repetido → `followUpReceipt` avisa a dona com o link do agendamento. **Data:** comprovante de antes da reserva é barrado (pode ser de outro pagamento); **PIX agendado** (`is_scheduled` lido pela IA, ou data futura) não confirma — motivo `scheduled`, pede PIX na hora. Quando vai pra dona conferir (`mismatch`/`scheduled`), `holdForOwnerReview` estende o prazo do sinal pra +2 h (sem passar de 30 min antes do atendimento) e avisa até quando segurou. A página também tem "mande pro WhatsApp da dona" como alternativa.
+  - **Sem a chave:** a cliente recebe o **wa.me da dona com texto pronto** (`ownerChatUrl`, de `notification_phone`); o bot, se receber imagem, só indica esse link.
+- Em ambos: a dona recebe "⏳ Reserva aguardando sinal" com link de um toque `/:slug/admin?appt=ID` (volta pro link depois do login) → "Sinal recebido ✅" (`PATCH /api/appointments/:id/deposit-paid`); ~15 min antes do prazo, se ainda `pending`, "⌛ Sinal ainda não confirmado" (`warnExpiringDeposits`, cron de minuto, 1 aviso por reserva). Prazo vencido → libera como no MP.
 
 ### Remarcação
 - `tenants.allow_reschedule` (**default false**). Desligado: API recusa `reschedule_id` (403), o bot oferece cancelar, e o site/área da cliente escondem "Remarcar". Sinal já pago acompanha o horário remarcado.
@@ -171,7 +169,7 @@ studio-nails/
 │   └── App.tsx
 ├── server/
 │   ├── schema.sql              # schema Postgres (instalações novas — via docker-entrypoint-initdb.d)
-│   ├── migrations/             # migrations manuais p/ bancos existentes (001..007)
+│   ├── migrations/             # migrations manuais p/ bancos existentes (001..010)
 │   ├── test/integration.test.ts # testes de integração (TEST_DATABASE_URL = banco descartável)
 │   └── src/
 │       ├── index.ts            # valida env, sobe o app + crons
@@ -208,6 +206,7 @@ studio-nails/
 - Componentes React: PascalCase, `.tsx`
 - Datas no banco: `YYYY-MM-DD` (`DATE`); horários: `HH:MM:SS` (`TIME`)
 - Telefones armazenados sem formatação, com `55` + DDD + número (ex: `5571999990001`); exibidos com máscara `(71) 99999-0001`
+- **Celular sempre com o 9** (`normalizeBRPhone`, migration 010): contas antigas de WhatsApp chegam no webhook sem o 9 (`557193022817`) e a cliente digita com ele no site. Toda entrada de telefone passa por `normalizeBRPhone`, senão a mesma pessoa vira duas.
 - Toda query ao Postgres via `pool.query` dentro de `server/src/`; erros tratados com try/catch por rota
 - Slugs de estúdio: só minúsculas, números e hífen (`/^[a-z0-9-]+$/`)
 
