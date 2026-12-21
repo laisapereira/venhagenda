@@ -496,7 +496,8 @@ test('esqueci a senha: código no WhatsApp de avisos, tentativas limitadas, entr
 
 // ── Sinal por PIX manual + comprovante lido pelo n8n ──────────────────────────
 /** "dd/mm/aaaa HH:MM" em BRT, como sai num comprovante de banco. */
-const brNow = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '')
+const brAt = (minutesFromNow: number) => new Date(Date.now() + minutesFromNow * 60_000).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '')
+const brNow = () => brAt(0)
 const E2E = 'E18236120202611291530s0123456789A'
 
 test('PIX manual: reserva com a chave da dona, comprovante confirma, repetido é recusado, dona confirma na mão', async () => {
@@ -655,14 +656,19 @@ test('PIX manual: comprovante anexado no link (IA confere) ou mandado pra dona; 
   assert.ok(new Date(held).getTime() > Date.now() + 110 * 60 * 1000, 'segurou o horário ~2 h')
   assert.match(wrongBank.body.message, /segurei seu horário até as/)
 
-  // 3c) PIX agendado: não confirma, avisa a dona
-  nextReading = { ...nextReading, receiver_bank: 'NU PAGAMENTOS - IP', is_scheduled: true, e2e_id: null }
+  // 3c) PIX agendado pra depois: não confirma, avisa a dona
+  nextReading = { ...nextReading, receiver_bank: 'NU PAGAMENTOS - IP', is_scheduled: true, e2e_id: null, paid_at: brAt(2 * 24 * 60) }
   sent.length = 0
   const sched = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
   assert.equal(sched.body.status, 'scheduled', JSON.stringify(sched.body))
   assert.equal(sched.body.confirmed, false)
   assert.match(sched.body.message, /PIX agendado/)
   assert.ok(sent.some(m => m.number === OWNER && m.text.includes('PIX agendado')))
+
+  // 3c2) IA marcou "agendado" num PIX feito agora (comprovante da Caixa): não é agendado
+  nextReading = { ...nextReading, is_scheduled: true, paid_at: brNow() }
+  const caixa = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
+  assert.notEqual(caixa.body.status, 'scheduled', JSON.stringify(caixa.body))
 
   // 3d) comprovante com data de antes da reserva: barra e manda pra dona
   nextReading = { ...nextReading, is_scheduled: false, e2e_id: 'E55555555202611301010uuuuuuuuuuu', paid_at: '01/11/2026 10:00' }
@@ -722,6 +728,24 @@ test('PIX manual: comprovante anexado no link (IA confere) ou mandado pra dona; 
   assert.equal(await warnExpiringDeposits(), 1)
   assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Sinal ainda não confirmado') && m.text.includes(`?appt=${r3.body.id}`)))
   assert.equal(await warnExpiringDeposits(), 0, 'não repete')
+
+  // 5c) pagou pra 1ª reserva, ela venceu sem a dona conferir, reservou de novo e
+  //     mandou o mesmo comprovante: vale (é da 1ª tentativa, não "de antes da reserva")
+  const first = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Glória', client_phone: '71999990054', service_id: 3, date: futureDate(6), start_time: '17:00', created_via: 'website',
+  })
+  assert.equal(first.status, 201, JSON.stringify(first.body))
+  await pool.query(`UPDATE payments SET status = 'expired', created_at = NOW() - INTERVAL '2 hours' WHERE appointment_id = $1`, [first.body.id])
+  await pool.query(`UPDATE appointments SET status = 'cancelled' WHERE id = $1`, [first.body.id])
+  const again = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Glória', client_phone: '71999990054', service_id: 3, date: futureDate(6), start_time: '17:00', created_via: 'website',
+  })
+  assert.equal(again.status, 201, JSON.stringify(again.body))
+  nextReading = { is_pix_receipt: true, receiver_name: 'Michelle Correia', receiver_bank: 'Nu Pagamentos S.A.', amount: 10,
+    paid_at: brAt(-115), e2e_id: 'E66666666202612181729vvvvvvvvvvv' }
+  const rebooked = await bot('/receipt', { instance: 'central', phone: '5571999990054', message_id: 'img-gloria', file_url: `${fakeBase}/files/comprovante.pdf` })
+  assert.equal(rebooked.body.status, 'ok', JSON.stringify(rebooked.body))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [again.body.id])).rows[0].status, 'confirmed')
 
   // 6) foto qualquer de quem não tem sinal pendente: não gasta leitura
   const calls = visionCalls.length

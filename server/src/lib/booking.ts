@@ -642,9 +642,11 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
   const paidAt = parseBRDateTime(reading.paid_at)
   const e2e = String(reading.e2e_id ?? '').replace(/\s/g, '')
 
-  // PIX agendado (ou com data futura): o dinheiro ainda não saiu. Não confirma; a dona acompanha.
+  // PIX agendado pra depois (data futura): o dinheiro ainda não saiu. Não confirma; a dona acompanha.
+  // A IA às vezes marca "agendado" em comprovante comum (Caixa tem campo de agendamento):
+  // com data que já passou, vale como pago. Sem data legível, fica como agendado.
   const latest = Date.now() + 10 * 60 * 1000
-  if (reading.is_scheduled || (paidAt && paidAt.getTime() > latest)) {
+  if ((paidAt && paidAt.getTime() > latest) || (reading.is_scheduled && !paidAt)) {
     const when = paidAt ? ` pra ${paidAt.toLocaleString('pt-BR', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''
     return { ok: false, reason: 'scheduled', details: [`PIX agendado${when}, ainda não foi pago`], appointmentId: pay.appointment_id }
   }
@@ -664,7 +666,16 @@ export async function confirmDepositByReceipt(tenantId: number, phone: string, r
   }
   if (!paidAt) details.push('data/hora não estão legíveis')
   else {
-    const earliest = new Date(pay.created_at).getTime() - 10 * 60 * 1000   // tolerância de relógio
+    // Pagou pra uma reserva que venceu e reservou de novo: vale desde a 1ª tentativa (últimas 48 h).
+    // O ID E2E único impede usar o mesmo comprovante duas vezes.
+    const { rows: first } = await pool.query(
+      `SELECT MIN(p.created_at) AS at FROM payments p
+         JOIN appointments a ON a.id = p.appointment_id JOIN customers c ON c.id = a.customer_id
+        WHERE p.tenant_id = $1 AND c.phone = $2 AND p.provider = 'pix_manual'
+          AND p.created_at > $3::timestamptz - INTERVAL '48 hours'`,
+      [tenantId, normalizeBRPhone(phone), pay.created_at])
+    const since = Math.min(new Date(pay.created_at).getTime(), first[0]?.at ? new Date(first[0].at).getTime() : Infinity)
+    const earliest = since - 10 * 60 * 1000   // tolerância de relógio
     if (paidAt.getTime() < earliest) {
       const when = paidAt.toLocaleString('pt-BR', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
       details.push(`comprovante é de ${when}, antes da reserva (pode ser de outro pagamento)`)

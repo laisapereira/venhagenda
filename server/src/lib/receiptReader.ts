@@ -21,6 +21,7 @@ const PROMPT = [
   ' "payer_name": nome de quem PAGOU (origem / "de") ou null,',
   ' "is_scheduled": true se for um PIX AGENDADO / programado / "agendamento" (ainda não pago, com data de pagamento futura), senão false}',
   'Em "paid_at" de um PIX agendado, use a data agendada.',
+  'Comprovante de PIX já realizado (status "efetivado"/"concluído", com ID da transação) é is_scheduled false, mesmo que tenha algum campo com a palavra "agendamento".',
   'Não invente nem complete nada: se um campo não estiver legível, use null.',
 ].join('\n')
 
