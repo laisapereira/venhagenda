@@ -280,7 +280,6 @@ export interface ReceiptUploadResult {
   status: string
   confirmed: boolean
   message: string | null
-  details: string[]
 }
 
 export interface DashStats {

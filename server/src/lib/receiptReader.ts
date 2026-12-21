@@ -41,7 +41,30 @@ export function detectReceiptMime(buf: Buffer, declared?: string | null): 'appli
   return null
 }
 
-export async function readReceipt(buf: Buffer, mime: 'application/pdf' | `image/${string}`): Promise<ReceiptReading> {
+// Segunda leitura (só quando a 1ª não passa na conferência): modelo mais forte, lê melhor print borrado/foto de tela
+const STRONG_MODEL = process.env.OPENAI_RECEIPT_STRONG_MODEL ?? 'gpt-4o'
+const RETRY_REASONS = new Set(['mismatch', 'unreadable', 'not_receipt', 'scheduled'])
+
+/**
+ * Lê com o modelo barato e confere (`check` = confirmDepositByReceipt). Se não passou por algo
+ * que pode ser erro de leitura, relê com o modelo forte e confere de novo; vale a 2ª leitura.
+ */
+export async function readAndCheck<R extends { ok: boolean; reason?: string }>(
+  buf: Buffer, mime: 'application/pdf' | `image/${string}`, check: (r: ReceiptReading) => Promise<R>,
+): Promise<{ reading: ReceiptReading; result: R }> {
+  const reading = await readReceipt(buf, mime)
+  const result = await check(reading)
+  if (result.ok || !RETRY_REASONS.has(String(result.reason)) || STRONG_MODEL === MODEL) return { reading, result }
+  try {
+    const second = await readReceipt(buf, mime, STRONG_MODEL)
+    return { reading: second, result: await check(second) }
+  } catch (err) {
+    console.error('[receipt] 2ª leitura falhou:', err)
+    return { reading, result }
+  }
+}
+
+export async function readReceipt(buf: Buffer, mime: 'application/pdf' | `image/${string}`, model = MODEL): Promise<ReceiptReading> {
   const key = process.env.OPENAI_API_KEY
   if (!key) throw new Error('OPENAI_API_KEY não configurada')
   const dataUrl = `data:${mime};base64,${buf.toString('base64')}`
@@ -53,7 +76,7 @@ export async function readReceipt(buf: Buffer, mime: 'application/pdf' | `image/
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({
-      model: MODEL, temperature: 0, response_format: { type: 'json_object' },
+      model, temperature: 0, response_format: { type: 'json_object' },
       messages: [{ role: 'system', content: PROMPT }, { role: 'user', content }],
     }),
     signal: AbortSignal.timeout(60_000),

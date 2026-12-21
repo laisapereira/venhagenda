@@ -19,6 +19,7 @@ if (!DB) throw new Error('Defina TEST_DATABASE_URL (banco descartável) para rod
 const sent: { number: string; text: string }[] = []
 const mpPayments = new Map<string, any>()
 let nextReading: Record<string, unknown> = { is_pix_receipt: false }
+let strongReading: Record<string, unknown> | null = null   // 2ª leitura (gpt-4o); null = igual à 1ª
 const visionCalls: any[] = []
 let mpSeq = 1000
 const fake: Server = createServer((req, res) => {
@@ -32,7 +33,8 @@ const fake: Server = createServer((req, res) => {
     // OpenAI falsa: devolve a leitura combinada no teste e guarda o que recebeu
     if (req.method === 'POST' && url === '/v1/chat/completions') {
       visionCalls.push(body)
-      return json(200, { choices: [{ message: { content: JSON.stringify(nextReading) } }] })
+      const reading = body.model === 'gpt-4o' && strongReading ? strongReading : nextReading
+      return json(200, { choices: [{ message: { content: JSON.stringify(reading) } }] })
     }
     // Arquivo "baixado da UazAPI" (link do comprovante mandado pro bot)
     if (req.method === 'GET' && url === '/files/comprovante.pdf') {
@@ -643,12 +645,17 @@ test('PIX manual: comprovante anexado no link (IA confere) ou mandado pra dona; 
     amount: 20, paid_at: brNow(), e2e_id: 'E22222222202611301010zzzzzzzzzzz' }
   sent.length = 0
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64')
+  const callsBefore = visionCalls.length
   const wrongBank = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
   assert.equal(wrongBank.status, 200, JSON.stringify(wrongBank.body))
   assert.equal(wrongBank.body.confirmed, false)
   assert.equal(wrongBank.body.status, 'mismatch')
-  assert.match(wrongBank.body.message, /banco de destino/)
-  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Comprovante pra conferir') && m.text.includes(`?appt=${r.body.id}`)))
+  // não bateu → releu com o modelo forte antes de desistir
+  assert.deepEqual(visionCalls.slice(callsBefore).map(c => c.model), ['gpt-4o-mini', 'gpt-4o'])
+  // cliente não vê o motivo técnico; a dona vê
+  assert.ok(!/banco de destino/.test(wrongBank.body.message), wrongBank.body.message)
+  assert.equal(wrongBank.body.details, undefined, 'rota pública não expõe os detalhes')
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('Comprovante pra conferir') && m.text.includes('banco de destino') && m.text.includes(`?appt=${r.body.id}`)))
   assert.equal(visionCalls.at(-1).messages[1].content[0].type, 'image_url', 'imagem vai como image_url')
 
   // 3b) não confirmou → prazo do sinal foi estendido (dona tem tempo de conferir)
@@ -672,9 +679,10 @@ test('PIX manual: comprovante anexado no link (IA confere) ou mandado pra dona; 
 
   // 3d) comprovante com data de antes da reserva: barra e manda pra dona
   nextReading = { ...nextReading, is_scheduled: false, e2e_id: 'E55555555202611301010uuuuuuuuuuu', paid_at: '01/11/2026 10:00' }
+  sent.length = 0
   const old = await http('POST', `/api/appointments/${r.body.id}/receipt`, { file_base64: png, mime: 'image/png' })
   assert.equal(old.body.status, 'mismatch', JSON.stringify(old.body))
-  assert.ok(old.body.details.some((d: string) => d.includes('antes da reserva')))
+  assert.ok(sent.some(m => m.number === OWNER && m.text.includes('antes da reserva')))
   assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [r.body.id])).rows[0].status, 'pending')
 
   // 4) print certo → confirma na hora, avisa as duas
@@ -746,6 +754,22 @@ test('PIX manual: comprovante anexado no link (IA confere) ou mandado pra dona; 
   const rebooked = await bot('/receipt', { instance: 'central', phone: '5571999990054', message_id: 'img-gloria', file_url: `${fakeBase}/files/comprovante.pdf` })
   assert.equal(rebooked.body.status, 'ok', JSON.stringify(rebooked.body))
   assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [again.body.id])).rows[0].status, 'confirmed')
+
+  // 5d) print borrado: o modelo barato "inventa" recebedor/data; o gpt-4o lê certo → confirma
+  const blurry = await http('POST', '/api/appointments', {
+    studio: SLUG, client_name: 'Helô', client_phone: '71999990055', service_id: 3, date: futureDate(6), start_time: '09:00', created_via: 'website',
+  })
+  assert.equal(blurry.status, 201, 'blurry ' + JSON.stringify(blurry.body))
+  nextReading = { is_pix_receipt: true, receiver_name: 'Michele Corrêa Ribeiro', amount: 75, paid_at: '17/02/2023 17:29', e2e_id: 'E680580296211820279d985fe92' }
+  strongReading = { is_pix_receipt: true, receiver_name: 'Michelle Correia da Silva', receiver_bank: 'Nu Pagamentos S.A.', amount: 10,
+    paid_at: brNow(), e2e_id: 'E77777777202612181729vvvvvvvvvvv' }
+  sent.length = 0
+  const reread = await bot('/receipt', { instance: 'central', phone: '5571999990055', message_id: 'img-blurry', file_url: `${fakeBase}/files/comprovante.pdf` })
+  strongReading = null
+  assert.equal(reread.body.status, 'ok', JSON.stringify(reread.body))
+  assert.equal((await pool.query('SELECT status FROM appointments WHERE id = $1', [blurry.body.id])).rows[0].status, 'confirmed')
+  const logged = (await pool.query(`SELECT body FROM messages WHERE external_id = 'img-blurry'`)).rows[0]?.body
+  assert.match(logged, /Michelle Correia da Silva/, 'histórico guarda a leitura que valeu')
 
   // 6) foto qualquer de quem não tem sinal pendente: não gasta leitura
   const calls = visionCalls.length

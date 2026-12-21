@@ -7,7 +7,7 @@ import {
   createBooking, cancelByClient, confirmDepositByOwner, confirmDepositByReceipt, followUpReceipt,
   getTenantSettings, normalizeBRPhone, timeBRT, type CreatedVia,
 } from '../lib/booking.js'
-import { MAX_RECEIPT_BYTES, detectReceiptMime, readReceipt, receiptReaderEnabled } from '../lib/receiptReader.js'
+import { MAX_RECEIPT_BYTES, detectReceiptMime, readAndCheck, receiptReaderEnabled } from '../lib/receiptReader.js'
 
 export const appointmentsRouter = Router()
 
@@ -251,15 +251,13 @@ appointmentsRouter.post('/:id/receipt', async (req, res) => {
     if (!mime) { res.status(415).json({ error: 'Mande uma imagem (print/foto) ou o PDF do comprovante.' }); return }
 
     const settings = (await getTenantSettings(rows[0].tenant_id))!
-    const reading = await readReceipt(buf, mime)
-    const result = await confirmDepositByReceipt(settings.id, rows[0].phone, reading, req.params.id)
+    const { reading, result } = await readAndCheck(buf, mime, r => confirmDepositByReceipt(settings.id, rows[0].phone, r, req.params.id))
     const message = await followUpReceipt(settings, rows[0].phone, rows[0].name ?? '', result, reading)
     const confirmed = result.ok && (result.outcome === 'confirmed' || result.outcome === 'confirmed_late' || result.outcome === 'already')
     res.json({
       status: result.ok ? result.outcome : result.reason,
       confirmed,
       message: message ?? (confirmed ? 'Sinal confirmado! Seu horário está garantido ✅' : null),
-      details: result.ok ? [] : result.details,
     })
   } catch (err) {
     console.error('[appointments/receipt]', err)

@@ -740,14 +740,15 @@ export async function followUpReceipt(
       await tellOwner('Comprovante sem sinal pendente', [summary])
       return `Recebi o comprovante 🙏 mas não achei nenhum horário seu aguardando sinal aqui. Passei pra ${t.name} conferir.`
     case 'unreadable':
-      return `Não consegui ler direito o comprovante 😅 (${result.details.join(', ')}). Manda um *print* da tela do comprovante ou o *PDF*, mostrando o valor, a data e o *ID da transação* 🙏`
+      return `Não consegui ler direito o comprovante 😅 Manda um *print* da tela do comprovante ou o *PDF*, mostrando o valor, a data e o *ID da transação* 🙏`
     case 'reused':
       await tellOwner('Comprovante repetido', [summary, 'esse ID de transação já confirmou outro sinal'])
       return 'Esse comprovante já foi usado em outro agendamento 🤔 Se foi engano, manda o comprovante do PIX desse horário.'
     case 'mismatch': {
       const until = await holdForOwnerReview(result.appointmentId)
       await tellOwner('Comprovante pra conferir', [...result.details, summary, ...(until ? [`segurei o horário até as ${until} pra você conferir`] : [])])
-      return `Hmm, algo não bateu no comprovante: ${result.details.join('; ')}. Passei pra ${t.name} conferir` +
+      // Detalhes (recebedor, chave, data…) só pra dona: pra cliente assusta à toa quando foi erro de leitura
+      return `Recebi seu comprovante 🙏 Não consegui confirmar sozinha, então passei pra ${t.name} conferir` +
         (until ? ` e segurei seu horário até as *${until}*` : '') + ` — assim que ela ver o PIX, seu horário é confirmado 💅`
     }
     case 'scheduled': {

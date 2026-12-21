@@ -5,7 +5,7 @@ import {
   addDays, cancelByClient, confirmDepositByReceipt, createBooking, depositActive, getTenantSettings,
   followUpReceipt, normalizeBRPhone, receiptSummary, timeBRT, todayBRT, type ReceiptReading, type TenantSettings,
 } from '../lib/booking.js'
-import { detectReceiptMime, fetchReceiptFile, readReceipt, receiptReaderEnabled } from '../lib/receiptReader.js'
+import { detectReceiptMime, fetchReceiptFile, readAndCheck, receiptReaderEnabled } from '../lib/receiptReader.js'
 import { depositRequestText, formatDate, formatPhone, formatPrice, ownerChatUrl, sendText } from '../lib/whatsapp.js'
 
 // Fronteira do híbrido: o n8n cuida do canal e da IA (webhook UazAPI, áudio →
@@ -504,9 +504,11 @@ botRouter.post('/receipt', async (req, res) => {
       res.json({ status: 'sent_to_owner' }); return
     }
 
-    let reading: ReceiptReading
+    const check = (r: ReceiptReading) => confirmDepositByReceipt(tenantId, phone, r)
+    let reading: ReceiptReading | null = null
+    let result: Awaited<ReturnType<typeof check>> | null = null
     if (typeof req.body.reading === 'object' && req.body.reading) {
-      reading = req.body.reading
+      reading = req.body.reading as ReceiptReading
     } else if (!receiptReaderEnabled()) {
       await reply(`Recebi! 🙏 Vou passar pra ${t.name} conferir o comprovante e confirmar seu horário.`)
       res.json({ status: 'reader_disabled' }); return
@@ -514,15 +516,17 @@ botRouter.post('/receipt', async (req, res) => {
       try {
         const { buf, mime } = await fetchReceiptFile(String(req.body.file_url ?? ''))
         const kind = detectReceiptMime(buf, req.body.mimetype ?? mime)
-        reading = kind ? await readReceipt(buf, kind) : { is_pix_receipt: false }
+        if (kind) ({ reading, result } = await readAndCheck(buf, kind, check))
+        else reading = { is_pix_receipt: false }
       } catch (err) {
         console.error('[bot/receipt] leitura falhou:', err)
         reading = { is_pix_receipt: true }   // vira "ilegível": a cliente manda de novo
       }
     }
+    reading ??= { is_pix_receipt: true }
+    result ??= await check(reading)
     await pool.query('UPDATE messages SET body = $2 WHERE id = $1', [inserted[0]?.id, receiptSummary(reading)]).catch(() => {})
 
-    const result = await confirmDepositByReceipt(tenantId, phone, reading)
     const message = await followUpReceipt(t, phone, name, result, reading)
     if (message) await reply(message)   // confirmado: settleDeposit já avisou as duas
     res.json(result.ok ? { status: 'ok', outcome: result.outcome } : { status: result.reason, details: result.details })
